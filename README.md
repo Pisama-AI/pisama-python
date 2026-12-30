@@ -288,7 +288,7 @@ Core detectors, gated per platform (n8n, LangGraph, Dify, OpenClaw and others). 
 
 ### Opt-in detectors
 
-With `pisama-core` 1.12 and later, seven detectors only run when you name them:
+Seven detectors only run when you name them:
 `approval_bypass`, `context`, `derailment`, `exploration_safety`,
 `model_selection`, `reasoning_consistency` and `task_starvation`. They compare
 words or names, and in our tests they flagged runs in which nothing went wrong.
