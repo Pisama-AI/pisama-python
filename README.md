@@ -164,12 +164,19 @@ lacks comparable contract/input provenance, even when a later check passes.
 
 ```bash
 pisama analyze trace.json          # Analyze a trace
-pisama watch python my_agent.py    # Watch a live agent (pip install "pisama[auto]")
-pisama replay <trace-id>           # Re-run detection on stored traces
-pisama smoke-test --last 50        # Batch test recent traces
+pisama check traces/               # Check a folder; exits 1 on an error finding
+pisama replay <trace-id>           # Re-run detection on a stored trace
+pisama smoke-test --last 50        # Batch test stored traces
 pisama detectors                   # List all core detectors
 pisama mcp-server                  # Start MCP server (pip install pisama[mcp])
 ```
+
+`analyze` exits 1 when it reports a critical finding. `replay` and `smoke-test`
+read stored traces: `pisama.db` or `traces-*.jsonl` in `~/.pisama/traces/`. For
+trace files anywhere else, use `check`.
+
+`pisama watch` starts your program but does not record its calls yet, so its
+"No issues detected" says nothing about the run. Save a trace and use `analyze`.
 
 ## MCP Server
 
@@ -225,23 +232,35 @@ pip install "pisama[agents]"
 ```
 
 ```python
+from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 from pisama.agents import pre_tool_use_hook, post_tool_use_hook
 
-agent.hooks.pre_tool_use = pre_tool_use_hook
-agent.hooks.post_tool_use = post_tool_use_hook
+options = ClaudeAgentOptions(
+    hooks={
+        "PreToolUse": [HookMatcher(hooks=[pre_tool_use_hook])],
+        "PostToolUse": [HookMatcher(hooks=[post_tool_use_hook])],
+    }
+)
 ```
+
+The pre-tool hook answers `permissionDecision: "block"` when it finds a serious
+problem. The Claude Agent SDK accepts only `allow`, `deny`, `ask` and `defer`, so
+do not rely on the hook to stop a call there. In your own runtime, read the
+decision and stop the call yourself.
 
 Active self-check is available the same way:
 
 ```python
+import asyncio
+
 from pisama.agents import check
 
-result = await check(
+result = asyncio.run(check(
     output="The server is healthy based on the metrics.",
-    context={"query": "Is auth-service down?", "sources": [...]},
-)
+    context={"query": "Is auth-service down?", "sources": ["CPU 20%"]},
+))
 if not result["passed"]:
-    ...  # revise output based on result["issues"]
+    print(result["issues"])  # revise the output
 ```
 
 This used to require the standalone `pisama-agent-sdk` package. That package
@@ -293,6 +312,8 @@ words or names, and in our tests they flagged runs in which nothing went wrong.
 Treat what they report as something to look at, not as a failure.
 
 ```python
+from pisama import analyze
+
 analyze("trace.json", detectors=["loop", "derailment"])
 ```
 
@@ -300,6 +321,7 @@ analyze("trace.json", detectors=["loop", "derailment"])
 pisama check traces/ --detectors loop,derailment
 ```
 
+`detectors` replaces the default list, so only the ones you name run.
 `pisama detectors` shows which ones are on by default.
 
 ## Links
