@@ -4,6 +4,20 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+## [0.9.0] - Unreleased
+
+### Added
+
+- `pisama watch` and `pisama.auto` record async clients, OpenAI's Responses API,
+  Anthropic's `client.beta.messages`, `.parse()` and `with_raw_response`.
+- `pisama watch` records the tools the model asks for in streamed replies.
+
+### Fixed
+
+- A streamed OpenAI or Anthropic call ends its span when the stream ends, with
+  the model, the stop reason and the token counts.
+- A problem while recording a call no longer reaches the program.
+
 ## [0.8.1] - Unreleased
 
 ### Fixed

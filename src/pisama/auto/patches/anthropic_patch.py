@@ -1,158 +1,87 @@
 """Auto-instrumentation patch for the Anthropic Python SDK.
 
-Wraps anthropic.Anthropic.messages.create() and .stream() to emit
-OTEL spans with gen_ai.* semantic conventions.
+Records `messages.create()`, `.parse()` and `.stream()`, sync and async, also
+under `client.beta`, as OTEL spans with gen_ai.* semantic conventions.
 """
+
+from __future__ import annotations
 
 import logging
 from typing import Any
 
-import wrapt
-from opentelemetry.trace import StatusCode
+from pisama.auto.patches._recording import (
+    Reply,
+    recorded_call,
+    recorded_manager,
+    wrap_methods,
+)
 
 logger = logging.getLogger("pisama.auto")
-
-_original_create = None
-_original_stream = None
 
 
 def patch() -> None:
     """Patch the Anthropic SDK to emit OTEL spans."""
-    import anthropic
+    from anthropic import resources
 
-    messages_cls = anthropic.resources.Messages
+    classes = [resources.Messages, resources.AsyncMessages]
+    try:
+        from anthropic.resources.beta import messages as beta
 
-    global _original_create, _original_stream
-    _original_create = messages_cls.create
-    _original_stream = getattr(messages_cls, "stream", None)
+        classes += [beta.Messages, beta.AsyncMessages]
+    except ImportError:
+        pass  # an SDK version without them
 
-    wrapt.wrap_function_wrapper(messages_cls, "create", _traced_create)
-
-    if _original_stream:
-        wrapt.wrap_function_wrapper(messages_cls, "stream", _traced_stream)
-
+    call = recorded_call("anthropic", _read, _Reader)
+    wrap_methods(classes, ("create", "parse"), call)
+    wrap_methods(classes, ("stream",), recorded_manager("anthropic", _read_stream))
     logger.debug("Anthropic SDK patched")
 
 
-def _traced_create(wrapped, instance, args, kwargs) -> Any:
-    """Wrapper for messages.create that adds OTEL tracing."""
-    from pisama.auto._tracer import get_tracer, record_tool_call
-
-    tracer = get_tracer()
-    model = kwargs.get("model", "unknown")
-    span_name = f"gen_ai.chat {model}"
-
-    with tracer.start_as_current_span(span_name) as span:
-        # Set gen_ai.* attributes
-        span.set_attribute("gen_ai.system", "anthropic")
-        span.set_attribute("gen_ai.request.model", model)
-        span.set_attribute("gen_ai.operation.name", "chat")
-
-        max_tokens = kwargs.get("max_tokens")
-        if max_tokens:
-            span.set_attribute("gen_ai.request.max_tokens", max_tokens)
-
-        temperature = kwargs.get("temperature")
-        if temperature is not None:
-            span.set_attribute("gen_ai.request.temperature", temperature)
-
-        # Record input messages count
-        messages = kwargs.get("messages", [])
-        span.set_attribute("gen_ai.request.messages_count", len(messages))
-
-        system = kwargs.get("system")
-        if system:
-            span.set_attribute("gen_ai.request.has_system", True)
-
-        try:
-            response = wrapped(*args, **kwargs)
-
-            # Record response attributes
-            span.set_attribute("gen_ai.response.model", getattr(response, "model", model))
-            span.set_attribute("gen_ai.response.stop_reason", getattr(response, "stop_reason", ""))
-
-            usage = getattr(response, "usage", None)
-            if usage:
-                input_tokens = getattr(usage, "input_tokens", 0)
-                output_tokens = getattr(usage, "output_tokens", 0)
-                span.set_attribute("gen_ai.usage.input_tokens", input_tokens)
-                span.set_attribute("gen_ai.usage.output_tokens", output_tokens)
-                span.set_attribute("gen_ai.usage.total_tokens", input_tokens + output_tokens)
-
-            for block in getattr(response, "content", None) or []:
-                if getattr(block, "type", "") == "tool_use":
-                    record_tool_call(block.name, block.input)
-
-            return response
-
-        except Exception as e:
-            span.set_attribute("error.type", type(e).__name__)
-            span.set_attribute("error.message", str(e)[:500])
-            span.set_status(StatusCode.ERROR, str(e)[:200])
-            raise
+def _stop(reason: str | None) -> tuple[str, str]:
+    return "gen_ai.response.stop_reason", reason or ""
 
 
-class _TracedStream:
-    """Wrapper that ends the OTEL span when the stream is consumed or closed."""
-
-    def __init__(self, stream, span):
-        self._stream = stream
-        self._span = span
-
-    def __enter__(self):
-        # The program needs the stream that the SDK opens, not its manager
-        return self._stream.__enter__()
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        try:
-            result = self._stream.__exit__(exc_type, exc_val, exc_tb)
-            if exc_type:
-                self._span.set_attribute("error.type", exc_type.__name__)
-                self._span.set_status(StatusCode.ERROR, str(exc_val)[:200])
-            return result
-        finally:
-            self._span.end()
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        try:
-            return next(self._stream)
-        except StopIteration:
-            self._span.end()
-            raise
-        except Exception as e:
-            self._span.set_attribute("error.type", type(e).__name__)
-            self._span.set_status(StatusCode.ERROR, str(e)[:200])
-            self._span.end()
-            raise
-
-    def __getattr__(self, name):
-        return getattr(self._stream, name)
+def _read(message: Any) -> Reply:
+    usage = getattr(message, "usage", None)
+    return Reply(
+        model=getattr(message, "model", None),
+        stop=_stop(getattr(message, "stop_reason", None)),
+        input_tokens=getattr(usage, "input_tokens", None),
+        output_tokens=getattr(usage, "output_tokens", None),
+        tool_calls=[
+            (block.name, block.input)
+            for block in getattr(message, "content", None) or []
+            if getattr(block, "type", "") == "tool_use"
+        ],
+    )
 
 
-def _traced_stream(wrapped, instance, args, kwargs) -> Any:
-    """Wrapper for messages.stream that adds OTEL tracing."""
-    from pisama.auto._tracer import get_tracer
+def _read_stream(stream: Any) -> Reply:
+    reply = _read(stream.current_message_snapshot)
+    if not reply.stop or not reply.stop[1]:
+        reply.tool_calls = []  # the program left early, so the arguments are cut off
+    return reply
 
-    tracer = get_tracer()
-    model = kwargs.get("model", "unknown")
-    span_name = f"gen_ai.chat.stream {model}"
 
-    span = tracer.start_span(span_name)
-    span.set_attribute("gen_ai.system", "anthropic")
-    span.set_attribute("gen_ai.request.model", model)
-    span.set_attribute("gen_ai.operation.name", "chat.stream")
+class _Reader:
+    """Reads the events of `create(stream=True)`."""
 
-    messages = kwargs.get("messages", [])
-    span.set_attribute("gen_ai.request.messages_count", len(messages))
+    def __init__(self) -> None:
+        self.reply = Reply()
+        self._open: dict[int, list[Any]] = {}
 
-    try:
-        result = wrapped(*args, **kwargs)
-        return _TracedStream(result, span)
-    except Exception as e:
-        span.set_attribute("error.type", type(e).__name__)
-        span.set_status(StatusCode.ERROR, str(e)[:200])
-        span.end()
-        raise
+    def add(self, event: Any) -> None:
+        if event.type == "message_start":
+            self.reply.model = event.message.model
+            self.reply.input_tokens = event.message.usage.input_tokens
+        elif event.type == "content_block_start" and event.content_block.type == "tool_use":
+            self._open[event.index] = [event.content_block.name, ""]
+        elif event.type == "content_block_delta" and event.delta.type == "input_json_delta":
+            if event.index in self._open:
+                self._open[event.index][1] += event.delta.partial_json
+        elif event.type == "content_block_stop" and event.index in self._open:
+            name, arguments = self._open.pop(event.index)
+            self.reply.tool_calls.append((name, arguments or "{}"))
+        elif event.type == "message_delta":
+            self.reply.stop = _stop(event.delta.stop_reason)
+            self.reply.output_tokens = event.usage.output_tokens
