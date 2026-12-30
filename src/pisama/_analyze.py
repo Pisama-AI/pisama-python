@@ -34,6 +34,14 @@ def available_detectors() -> list[str]:
     return sorted(d.name for d in global_registry.get_all())
 
 
+def default_detectors() -> list[str]:
+    """Sorted names of the detectors that run when none are picked by name."""
+    from pisama_core.detection.detectors import __all__ as _detectors_loaded  # noqa: F401
+    from pisama_core.detection.registry import registry as global_registry
+
+    return sorted(d.name for d in global_registry.get_enabled())
+
+
 @dataclass
 class Issue:
     """A single detected issue."""
@@ -107,7 +115,7 @@ def analyze(
     Args:
         input_data: A file path, JSON string, dict, or Trace object.
         detectors: Optional subset of detector names to run. Defaults to
-            all registered detectors. Unknown names raise
+            the ones that are on by default (see default_detectors()). Unknown names raise
             UnknownDetectorError.
 
     Returns:
@@ -149,7 +157,7 @@ async def async_analyze(
     Args:
         input_data: A file path, JSON string, dict, or Trace object.
         detectors: Optional subset of detector names to run. Defaults to
-            all registered detectors. Unknown names raise
+            the ones that are on by default (see default_detectors()). Unknown names raise
             UnknownDetectorError.
 
     Returns:

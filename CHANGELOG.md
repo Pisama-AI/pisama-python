@@ -4,6 +4,18 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+### Changed
+
+- Seven detectors that flagged healthy runs are off by default in
+  `pisama-core` 1.12: `approval_bypass`, `context`, `derailment`,
+  `exploration_safety`, `model_selection`, `reasoning_consistency` and
+  `task_starvation`. Name them with `detectors=[...]` or `--detectors` to run
+  them. The live hooks follow the same default, so they no longer warn about a
+  risky command that had no approval before it.
+- `check --exclude-detectors` starts from the default detectors, so leaving one
+  out does not switch on the opt-in ones.
+- `pisama detectors` shows opt-in detectors as "opt-in".
+
 ## [0.7.0] - 2026-09-10
 
 ### Changed

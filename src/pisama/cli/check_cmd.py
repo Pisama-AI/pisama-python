@@ -20,7 +20,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
-from pisama._analyze import AnalyzeResult, analyze, available_detectors
+from pisama._analyze import AnalyzeResult, analyze, available_detectors, default_detectors
 
 console = Console(stderr=True)
 
@@ -198,7 +198,7 @@ class _CheckReport:
     "excluded_names",
     default=None,
     metavar="NAME[,NAME...]",
-    help="Run all detectors except these (comma-separated).",
+    help="Run the default detectors except these (comma-separated).",
 )
 def check_cmd(
     path: str,
@@ -268,7 +268,7 @@ def _resolve_detector_selection(
 ) -> list[str] | None:
     """Turn --detectors / --exclude-detectors into an explicit name list.
 
-    Returns None when no selection was requested (run everything). Unknown
+    Returns None when no selection was requested (run the defaults). Unknown
     names abort with a UsageError (exit code 2) and the valid list, so a
     typo can never silently produce a green gate.
     """
@@ -282,7 +282,8 @@ def _resolve_detector_selection(
         return _parse_detector_names(detector_names, valid)
     assert excluded_names is not None
     excluded = set(_parse_detector_names(excluded_names, valid))
-    return [name for name in valid if name not in excluded]
+    # Leaving one detector out must not switch on the ones that are off by default.
+    return [name for name in default_detectors() if name not in excluded]
 
 
 def _parse_detector_names(raw: str, valid: list[str]) -> list[str]:

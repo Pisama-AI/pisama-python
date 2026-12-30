@@ -11,16 +11,17 @@ import json
 import sqlite3
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 from click.testing import CliRunner
-from pisama_core.traces import SpanStatus, Trace
+from pisama_core.traces import SpanKind, SpanStatus, Trace
 
 from pisama import analyze, async_analyze
-from pisama._analyze import available_detectors
+from pisama._analyze import available_detectors, default_detectors
 from pisama._atif import trace_from_atif
 from pisama._loader import load_trace
 from pisama._otel import trace_to_resource_spans
@@ -45,6 +46,14 @@ from pisama.replay.trace_fetcher import TraceFetcher
 
 def _native_jsonl(trace: Trace) -> str:
     return "\n".join(json.dumps(span.to_dict()) for span in trace.spans)
+
+
+def _stuck_on_one_call(trajectory: dict[str, Any]) -> Trace:
+    """The captured run, stuck: its first tool call made six times in a row."""
+    trace = trace_from_atif(trajectory)
+    call = next(span for span in trace.spans if span.kind == SpanKind.TOOL)
+    trace.spans = [replace(call, span_id=f"{call.span_id}-{n}") for n in range(6)]
+    return trace
 
 
 def test_captured_atif_loads_consistently_from_all_public_inputs(
@@ -110,7 +119,8 @@ def test_loader_rejects_ambiguous_or_invalid_inputs(tmp_path: Path) -> None:
 async def test_real_detector_pipeline_analyzes_captured_multi_agent_trace(
     captured_omnigent_trajectory: dict[str, Any],
 ) -> None:
-    result = await async_analyze(captured_omnigent_trajectory)
+    # Every detector by name, including the ones that are off by default.
+    result = await async_analyze(captured_omnigent_trajectory, detectors=available_detectors())
     issue_types = {issue.type for issue in result.issues}
 
     assert result.detectors_run >= 30
@@ -156,8 +166,8 @@ def test_cli_analyze_emits_machine_readable_results_for_captured_trace(
     captured_omnigent_trajectory: dict[str, Any],
     tmp_path: Path,
 ) -> None:
-    path = tmp_path / "captured.json"
-    path.write_text(json.dumps(captured_omnigent_trajectory), encoding="utf-8")
+    path = tmp_path / "captured.jsonl"
+    path.write_text(_native_jsonl(_stuck_on_one_call(captured_omnigent_trajectory)))
 
     result = CliRunner().invoke(main, ["analyze", str(path), "--json"])
     # The analyze command deliberately exits 1 when it finds issues, while
@@ -165,8 +175,28 @@ def test_cli_analyze_emits_machine_readable_results_for_captured_trace(
     assert result.exit_code == 1, result.output
     payload = json.loads(result.output)
     assert payload["trace_id"]
-    assert payload["detectors_run"] >= 30
-    assert any(issue["type"] == "context" for issue in payload["issues"])
+    assert payload["detectors_run"] >= 20
+    assert any(issue["type"] == "loop" for issue in payload["issues"])
+
+
+def test_excluding_a_detector_does_not_switch_on_the_opt_in_ones() -> None:
+    from pisama.cli.check_cmd import _resolve_detector_selection
+
+    selected = _resolve_detector_selection(None, "loop")
+    assert selected is not None
+    assert set(selected) == set(default_detectors()) - {"loop"}
+
+
+def test_detector_list_marks_the_ones_that_only_run_when_named(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from pisama_core.detection.registry import registry
+
+    detectors = [registry.get("loop"), registry.get("derailment")]
+    display_detector_list(detectors, enabled={"loop"})
+    rows = capsys.readouterr().out.splitlines()
+    assert any("loop" in row and "enabled" in row for row in rows)
+    assert any("derailment" in row and "opt-in" in row for row in rows)
 
 
 def test_cli_check_and_detector_inventory_cover_the_ci_user_journey(
@@ -219,8 +249,8 @@ async def test_batch_smoke_comparison_and_terminal_views_use_real_results(
         spans=[captured.spans[0]],
         metadata=captured.metadata,
     )
-    full_result = await async_analyze(captured)
-    short_result = await async_analyze(short_trace)
+    full_result = await async_analyze(captured, detectors=available_detectors())
+    short_result = await async_analyze(short_trace, detectors=available_detectors())
 
     comparison = ComparisonResult.compare(full_result, short_result)
     # Removing most of a trace is not evidence that its failures were fixed.
@@ -279,7 +309,7 @@ async def test_in_process_mcp_surface_uses_the_same_real_detector_pipeline(
     captured_omnigent_trajectory: dict[str, Any],
 ) -> None:
     analyzer = LocalAnalyzer()
-    analysis = await analyzer.analyze_trace(captured_omnigent_trajectory)
+    analysis = await analyzer.analyze_trace(_stuck_on_one_call(captured_omnigent_trajectory))
     context = await analyzer.run_detector("context", captured_omnigent_trajectory)
     status = await analyzer.get_status()
     explanation = await analyzer.explain_failure("loop")

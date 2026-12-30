@@ -273,8 +273,6 @@ Core detectors, gated per platform (n8n, LangGraph, Dify, OpenClaw and others). 
 | `injection` | Prompt injection, jailbreak attempts |
 | `corruption` | State corruption, type drift |
 | `persona_drift` | Persona drift, role confusion |
-| `derailment` | Task deviation, goal drift |
-| `context` | Context neglect, ignored instructions |
 | `specification` | Output vs. requirement mismatch |
 | `communication` | Inter-agent message breakdown |
 | `decomposition` | Poor task breakdown, circular dependencies |
@@ -287,6 +285,24 @@ Core detectors, gated per platform (n8n, LangGraph, Dify, OpenClaw and others). 
 | `citation` | Fabricated citations and source misattribution |
 | `routing` | Inputs misrouted to the wrong specialist agent |
 | `mcp_protocol` | MCP tool-communication failures |
+
+### Opt-in detectors
+
+With `pisama-core` 1.12 and later, seven detectors only run when you name them:
+`approval_bypass`, `context`, `derailment`, `exploration_safety`,
+`model_selection`, `reasoning_consistency` and `task_starvation`. They compare
+words or names, and in our tests they flagged runs in which nothing went wrong.
+Treat what they report as something to look at, not as a failure.
+
+```python
+analyze("trace.json", detectors=["loop", "derailment"])
+```
+
+```bash
+pisama check traces/ --detectors loop,derailment
+```
+
+`pisama detectors` shows which ones are on by default.
 
 ## Links
 

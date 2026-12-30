@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Collection, Optional, Sequence
 
 from rich.console import Console
 from rich.panel import Panel
@@ -135,11 +135,15 @@ def display_analysis_result(result: AnalyzeResult) -> None:
     console.print()
 
 
-def display_detector_list(detectors: Sequence[Any]) -> None:
+def display_detector_list(
+    detectors: Sequence[Any], enabled: Optional[Collection[str]] = None
+) -> None:
     """Print a formatted table of available detectors.
 
     Args:
         detectors: Sequence of BaseDetector instances (from the registry).
+        enabled: Names of the detectors that run by default. Falls back to each
+            detector's own flag.
     """
     table = Table(
         title="Available Detectors",
@@ -156,9 +160,8 @@ def display_detector_list(detectors: Sequence[Any]) -> None:
 
     sorted_dets = sorted(detectors, key=lambda d: d.name)
     for idx, det in enumerate(sorted_dets, 1):
-        status_text = (
-            Text("enabled", style="green") if det.enabled else Text("disabled", style="dim")
-        )
+        is_on = det.enabled if enabled is None else det.name in enabled
+        status_text = Text("enabled", style="green") if is_on else Text("opt-in", style="dim")
         table.add_row(
             str(idx),
             det.name,
