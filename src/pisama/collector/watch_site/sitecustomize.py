@@ -11,11 +11,13 @@ _here = os.path.dirname(os.path.abspath(__file__))
 sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.curdir) != _here]
 
 # Run the sitecustomize this one hides, if the environment has its own.
-sys.modules.pop("sitecustomize", None)
+_this = sys.modules.pop("sitecustomize", None)
 try:
     import sitecustomize  # noqa: F401
 except ImportError:
-    pass
+    # Python needs an entry here once this file has run.
+    if _this is not None:
+        sys.modules["sitecustomize"] = _this
 
 if os.environ.get("PISAMA_WATCH_ENDPOINT"):
     try:
