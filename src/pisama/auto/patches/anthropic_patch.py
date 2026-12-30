@@ -100,8 +100,8 @@ class _TracedStream:
         self._span = span
 
     def __enter__(self):
-        self._stream.__enter__()
-        return self
+        # The program needs the stream that the SDK opens, not its manager
+        return self._stream.__enter__()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         try:
