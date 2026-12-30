@@ -130,6 +130,7 @@ def test_watch_says_when_nothing_was_recorded(tmp_path) -> None:
     result, output = _watch(tmp_path, "print('hello')")
     assert "hello" in output
     assert "Nothing was recorded, so this run was not checked" in output
+    assert "sitecustomize" not in result.stderr
     assert "No issues detected" not in output
     assert result.returncode == 0
 
