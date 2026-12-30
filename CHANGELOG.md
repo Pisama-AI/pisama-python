@@ -12,9 +12,10 @@ a finding for every one of them. 0.8.0 reports none.
 ### Changed
 
 - Requires `pisama-core` 1.12 or later.
-- Seven detectors that flagged healthy runs are off by default:
-  `approval_bypass`, `context`, `derailment`, `exploration_safety`,
-  `model_selection`, `reasoning_consistency` and `task_starvation`. Name them with `detectors=[...]` or `--detectors` to run
+- Ten detectors that flagged healthy runs are off by default:
+  `approval_bypass`, `completion`, `context`, `decomposition`, `derailment`,
+  `exploration_safety`, `model_selection`, `persona_drift`, `reasoning_consistency`
+  and `task_starvation`. Name them with `detectors=[...]` or `--detectors` to run
   them. The live hooks follow the same default, so they no longer warn about a
   risky command that had no approval before it.
 - `check --exclude-detectors` starts from the default detectors, so leaving one

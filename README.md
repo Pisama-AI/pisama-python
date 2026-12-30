@@ -272,12 +272,9 @@ Core detectors, gated per platform (n8n, LangGraph, Dify, OpenClaw and others). 
 | `hallucination` | Factual errors, fabricated tool results |
 | `injection` | Prompt injection, jailbreak attempts |
 | `corruption` | State corruption, type drift |
-| `persona_drift` | Persona drift, role confusion |
 | `specification` | Output vs. requirement mismatch |
 | `communication` | Inter-agent message breakdown |
-| `decomposition` | Poor task breakdown, circular dependencies |
 | `workflow` | Unreachable nodes, missing error handling |
-| `completion` | Premature completion, unfinished work |
 | `withholding` | Suppressed findings, hidden errors |
 | `convergence` | Metric plateau, regression, thrashing |
 | `overflow` | Context window exhaustion |
@@ -288,9 +285,10 @@ Core detectors, gated per platform (n8n, LangGraph, Dify, OpenClaw and others). 
 
 ### Opt-in detectors
 
-Seven detectors only run when you name them:
-`approval_bypass`, `context`, `derailment`, `exploration_safety`,
-`model_selection`, `reasoning_consistency` and `task_starvation`. They compare
+Ten detectors only run when you name them:
+`approval_bypass`, `completion`, `context`, `decomposition`, `derailment`,
+`exploration_safety`, `model_selection`, `persona_drift`, `reasoning_consistency`
+and `task_starvation`. They compare
 words or names, and in our tests they flagged runs in which nothing went wrong.
 Treat what they report as something to look at, not as a failure.
 
