@@ -126,6 +126,48 @@ def test_watch_ignores_the_proxy_for_its_own_collector(tmp_path, model_url) -> N
     assert "No issues detected in 16 recorded calls" in output
 
 
+def test_watch_leaves_anthropic_streams_working(tmp_path) -> None:
+    class Stream(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            message = {"id": "m", "type": "message", "role": "assistant", "model": "m"}
+            message |= {"content": [], "usage": {"input_tokens": 1, "output_tokens": 1}}
+            for event in (
+                {"type": "message_start", "message": message},
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "text", "text": ""},
+                },
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": "streamed reply"},
+                },
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_stop"},
+            ):
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    server = HTTPServer(("127.0.0.1", 0), Stream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    source = f"""
+import anthropic
+url = "http://127.0.0.1:{server.server_address[1]}"
+messages = [{{"role": "user", "content": "go"}}]
+client = anthropic.Anthropic(api_key="not-a-key", base_url=url)
+with client.messages.stream(model="m", max_tokens=5, messages=messages) as stream:
+    print(*stream.text_stream)
+"""
+    result, output = _watch(tmp_path, source)
+    server.shutdown()
+    assert result.returncode == 0, result.stderr
+    assert "streamed reply" in output
+
+
 def test_watch_says_when_nothing_was_recorded(tmp_path) -> None:
     result, output = _watch(tmp_path, "print('hello')")
     assert "hello" in output

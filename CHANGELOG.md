@@ -8,6 +8,9 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ### Fixed
 
+- `client.messages.stream()` works after `pisama.auto.init()` and under
+  `pisama watch`. The program got the wrong object, so `stream.text_stream`
+  raised `AttributeError`.
 - The live hooks stop a call in the Claude Agent SDK. They answered `block`,
   which the SDK rejects, so the call ran anyway. They now answer `deny`.
 - The model now reads the hooks' reason, warnings and recovery guidance. They
