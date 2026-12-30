@@ -58,6 +58,11 @@ def init(
         return
 
     import os
+    if os.environ.get("PISAMA_WATCH_ENDPOINT"):
+        logger.info("Running under pisama watch, which records the calls instead")
+        _initialized = True
+        return
+
     api_key = api_key or os.environ.get("PISAMA_API_KEY")
     endpoint = endpoint or os.environ.get("PISAMA_ENDPOINT")
 

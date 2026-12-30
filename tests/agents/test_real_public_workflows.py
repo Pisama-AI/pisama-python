@@ -76,8 +76,19 @@ async def test_real_bridge_blocks_a_repeated_captured_harbor_tool_call() -> None
     blocked = next(result for result in results if result.should_block)
     assert blocked.severity >= 60
     assert "repeated" in blocked.issues[0]
-    assert results[-1].issues == ["Session is blocked due to previous violations"]
-    assert bridge.sessions.is_blocked("harbor-context-summarization")
+    assert results.index(blocked) == 4  # the 5th identical call
+    assert results[-1].should_block
+
+    # Only the repeated call is stopped. The agent can still do something else.
+    other = await bridge.analyze_pre_tool(
+        {
+            "tool_name": tool_name,
+            "tool_input": {"command": "git status"},
+            "session_id": "harbor-context-summarization",
+        },
+        "captured-call-other",
+    )
+    assert not other.should_block
 
 
 @pytest.mark.asyncio
@@ -196,7 +207,7 @@ async def test_function_hooks_process_captured_calls_through_configured_bridge()
         )
 
     assert "repeated 3x" in outputs[2]["systemMessage"]
-    assert outputs[-1]["hookSpecificOutput"]["permissionDecision"] == "block"
+    assert outputs[-1]["hookSpecificOutput"]["permissionDecision"] == "deny"
 
     post = await post_tool_use_hook(
         {

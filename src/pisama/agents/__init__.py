@@ -13,8 +13,12 @@ per-symbol origin).
 Quick Start (passive monitoring):
     from pisama.agents import pre_tool_use_hook, post_tool_use_hook
 
-    agent.hooks.pre_tool_use = pre_tool_use_hook
-    agent.hooks.post_tool_use = post_tool_use_hook
+    options = ClaudeAgentOptions(
+        hooks={
+            "PreToolUse": [HookMatcher(hooks=[pre_tool_use_hook])],
+            "PostToolUse": [HookMatcher(hooks=[post_tool_use_hook])],
+        }
+    )
 
 Agent Self-Check (active verification):
     from pisama.agents import check
@@ -27,11 +31,13 @@ Agent Self-Check (active verification):
         # Revise output based on result["issues"]
 
 Claude Agent SDK Custom Tool:
+    from claude_agent_sdk import ClaudeAgentOptions, SdkMcpTool, create_sdk_mcp_server
     from pisama.agents import create_check_tool
-    from claude_agent_sdk import ClaudeAgentOptions
 
+    server = create_sdk_mcp_server("pisama", tools=[SdkMcpTool(**create_check_tool())])
     options = ClaudeAgentOptions(
-        custom_tools=[create_check_tool()],
+        mcp_servers={"pisama": server},
+        allowed_tools=["mcp__pisama__pisama_check"],
     )
 """
 

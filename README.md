@@ -175,8 +175,10 @@ pisama mcp-server                  # Start MCP server (pip install pisama[mcp])
 read stored traces: `pisama.db` or `traces-*.jsonl` in `~/.pisama/traces/`. For
 trace files anywhere else, use `check`.
 
-`pisama watch` starts your program but does not record its calls yet, so its
-"No issues detected" says nothing about the run. Save a trace and use `analyze`.
+`pisama watch python my_agent.py` runs a Python program and checks its calls when
+it ends (needs `pip install "pisama[auto]"`). It records the synchronous Anthropic
+and OpenAI clients, and the tools the model asks for. Async clients and the tool
+calls in streamed replies are not recorded. If nothing was recorded, it says so.
 
 ## MCP Server
 
@@ -243,10 +245,9 @@ options = ClaudeAgentOptions(
 )
 ```
 
-The pre-tool hook answers `permissionDecision: "block"` when it finds a serious
-problem. The Claude Agent SDK accepts only `allow`, `deny`, `ask` and `defer`, so
-do not rely on the hook to stop a call there. In your own runtime, read the
-decision and stop the call yourself.
+The pre-tool hook stops a call that repeats the one before it for the fifth time
+in a row, and tells the model why. The agent can carry on with another call. To
+only warn, call `configure_bridge(enable_blocking=False)` from `pisama.agents`.
 
 Active self-check is available the same way:
 

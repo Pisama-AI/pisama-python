@@ -30,6 +30,10 @@ class SessionState:
     sprint_id: Optional[str] = None  # Groups spans into sprint boundaries
     context_reset: bool = False  # True if context was cleared at session start
 
+    # The call that was just stopped, and the answer it got
+    denied_call: Optional[str] = None
+    denied_result: Any = None
+
     # Blocking state
     blocked: bool = False
     block_reason: Optional[str] = None
@@ -37,12 +41,19 @@ class SessionState:
     def add_span(self, span: Span) -> None:
         """Add a span to session history.
 
+        A call reaches the hooks twice, before and after it runs. The second
+        span replaces the first, so that one call counts once.
+
         Args:
             span: The span to add
         """
+        self.last_activity = datetime.now(timezone.utc)
+        for index, known in enumerate(self.recent_spans):
+            if known.span_id == span.span_id:
+                self.recent_spans[index] = span
+                return
         self.recent_spans.appendleft(span)
         self.tool_counts[span.name] = self.tool_counts.get(span.name, 0) + 1
-        self.last_activity = datetime.now(timezone.utc)
 
     def get_context(self, window: int = 10) -> dict[str, Any]:
         """Get context for detection.

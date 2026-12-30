@@ -36,7 +36,7 @@ def patch() -> None:
 
 def _traced_create(wrapped, instance, args, kwargs) -> Any:
     """Wrapper for messages.create that adds OTEL tracing."""
-    from pisama.auto._tracer import get_tracer
+    from pisama.auto._tracer import get_tracer, record_tool_call
 
     tracer = get_tracer()
     model = kwargs.get("model", "unknown")
@@ -78,6 +78,10 @@ def _traced_create(wrapped, instance, args, kwargs) -> Any:
                 span.set_attribute("gen_ai.usage.input_tokens", input_tokens)
                 span.set_attribute("gen_ai.usage.output_tokens", output_tokens)
                 span.set_attribute("gen_ai.usage.total_tokens", input_tokens + output_tokens)
+
+            for block in getattr(response, "content", None) or []:
+                if getattr(block, "type", "") == "tool_use":
+                    record_tool_call(block.name, block.input)
 
             return response
 
