@@ -4,19 +4,17 @@ Provides pisama_check as a custom tool that agents can call
 for self-verification during execution.
 
 Usage with Claude Agent SDK:
-    from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions
+    from claude_agent_sdk import ClaudeAgentOptions, SdkMcpTool, create_sdk_mcp_server
     from pisama.agents import create_check_tool
 
+    server = create_sdk_mcp_server("pisama", tools=[SdkMcpTool(**create_check_tool())])
     options = ClaudeAgentOptions(
-        custom_tools=[create_check_tool()],
+        mcp_servers={"pisama": server},
+        allowed_tools=["mcp__pisama__pisama_check"],
     )
-
-    async with ClaudeSDKClient(options=options) as client:
-        await client.query("Analyze the auth service incident")
-        async for message in client.receive_response():
-            print(message)
 """
 
+import json
 import logging
 from typing import Any, Dict, Optional
 
@@ -88,21 +86,24 @@ async def pisama_check_handler(
         context: SDK context (signal, etc.)
 
     Returns:
-        Check result dict with passed, score, issues, detectors_run
+        Check result dict with passed, score, issues, detectors_run, and the
+        same as text in ``content``, which is what the SDK hands to the model
     """
     output_text = input_data.get("output", "")
     check_context = input_data.get("context")
     detectors = input_data.get("detectors")
 
     if not output_text:
-        return {
-            "passed": True,
-            "score": 1.0,
-            "issues": [],
-            "detectors_run": [],
-            "check_time_ms": 0,
-            "error": "No output provided to check",
-        }
+        return _with_content(
+            {
+                "passed": True,
+                "score": 1.0,
+                "issues": [],
+                "detectors_run": [],
+                "check_time_ms": 0,
+                "error": "No output provided to check",
+            }
+        )
 
     result = await check(
         output=output_text,
@@ -118,23 +119,22 @@ async def pisama_check_handler(
         result.get("check_time_ms", 0),
     )
 
-    return result
+    return _with_content(result)
+
+
+def _with_content(result: Dict[str, Any]) -> Dict[str, Any]:
+    return {**result, "content": [{"type": "text", "text": json.dumps(result, default=str)}]}
 
 
 def create_check_tool() -> Dict[str, Any]:
     """Create a pisama_check custom tool definition for Claude Agent SDK.
 
-    Returns a dict that can be passed to ClaudeAgentOptions.custom_tools.
+    Returns the arguments of the SDK's SdkMcpTool.
 
     Returns:
         Tool definition dict with name, description, input_schema, and handler.
 
-    Usage:
-        from pisama.agents import create_check_tool
-
-        options = ClaudeAgentOptions(
-            custom_tools=[create_check_tool()],
-        )
+    Usage: see the top of this module.
     """
     return {
         "name": "pisama_check",

@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import (
     BatchSpanProcessor,
     ConsoleSpanExporter,
+    SimpleSpanProcessor,
     SpanExporter,
     SpanExportResult,
 )
@@ -23,6 +24,10 @@ from pisama.auto import __version__
 logger = logging.getLogger("pisama.auto")
 
 _tracer: Optional[trace.Tracer] = None
+
+# Only `pisama watch` turns this on. Tool arguments can hold private data, and
+# there they stay on the machine.
+_record_tool_calls = False
 
 # The platform ingest route (the default endpoint, or a self-hosted instance
 # with the same path). It requires a JWT bearer minted from the API key via
@@ -254,6 +259,56 @@ def setup_tracer(
     trace.set_tracer_provider(provider)
     _tracer = trace.get_tracer("pisama_auto", __version__)
     return _tracer
+
+
+class _LocalCollectorExporter(SpanExporter):
+    """Sends spans as OTLP JSON to the collector that `pisama watch` runs."""
+
+    def __init__(self, endpoint: str) -> None:
+        self._endpoint = endpoint
+        # The collector is on this machine, so never go through a proxy.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def export(self, spans) -> SpanExportResult:
+        request = urllib.request.Request(
+            self._endpoint,
+            data=json.dumps(_encode_resource_spans(spans)).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with self._opener.open(request, timeout=5):
+                return SpanExportResult.SUCCESS
+        except OSError as exc:
+            logger.warning(f"Pisama Watch could not record a call: {exc}")
+            return SpanExportResult.FAILURE
+
+
+def setup_watch_tracer(endpoint: str) -> None:
+    """Send spans to `pisama watch`, and leave the program's own tracing alone."""
+    global _tracer, _record_tool_calls
+
+    provider = TracerProvider(resource=Resource.create({"service.name": "pisama-watch"}))
+    # Each span is sent at once, so a program that crashes keeps what it did.
+    provider.add_span_processor(SimpleSpanProcessor(_LocalCollectorExporter(endpoint)))
+    _tracer = provider.get_tracer("pisama_auto", __version__)
+    _record_tool_calls = True
+
+
+def record_tool_call(name: str, arguments) -> None:
+    """Record a tool call the model asked for, when `pisama watch` is on."""
+    if not _record_tool_calls:
+        return
+    if not isinstance(arguments, str):
+        arguments = json.dumps(arguments, sort_keys=True, default=str)
+    get_tracer().start_span(
+        f"execute_tool {name}",
+        attributes={
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": name,
+            "gen_ai.tool.call.arguments": arguments,
+        },
+    ).end()
 
 
 def get_tracer() -> trace.Tracer:

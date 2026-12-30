@@ -1,6 +1,7 @@
-"""Detection Bridge - connects Agent SDK hooks to MAO detection."""
+"""Detection Bridge - connects Agent SDK hooks to Pisama detection."""
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -21,8 +22,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _session_key(hook_input: HookInput) -> str:
+    """Subagents share their parent's session, but each has its own history."""
+    session_id = hook_input.get("session_id", "unknown")
+    agent_id = hook_input.get("agent_id")
+    return f"{session_id}/{agent_id}" if agent_id else session_id
+
+
+def _call_key(hook_input: HookInput) -> str:
+    return json.dumps(
+        [hook_input.get("tool_name"), hook_input.get("tool_input")], sort_keys=True, default=str
+    )
+
+
 class DetectionBridge:
-    """Bridge between Agent SDK hooks and MAO detection.
+    """Bridge between Agent SDK hooks and Pisama detection.
 
     This is the core integration layer that:
     1. Converts HookInput to Span format
@@ -36,7 +50,7 @@ class DetectionBridge:
         # PreToolUse hook
         result = await bridge.analyze_pre_tool(hook_input, tool_use_id)
         if result.should_block:
-            return {"permissionDecision": "block", ...}
+            return result.to_hook_output()
 
         # PostToolUse hook
         result = await bridge.analyze_post_tool(hook_input, tool_use_id)
@@ -110,7 +124,7 @@ class DetectionBridge:
         if not self._should_analyze(tool_name):
             return BridgeResult(execution_time_ms=0)
 
-        session_id = hook_input.get("session_id", "unknown")
+        session_id = _session_key(hook_input)
         if self.sessions.is_blocked(session_id):
             return self._blocked_session_result(session_id)
 
@@ -121,6 +135,14 @@ class DetectionBridge:
         )
         if chaos_block is not None:
             return chaos_block
+
+        # The same call right after it was stopped is stopped again. Any other
+        # call starts a new count, so the agent can carry on.
+        session = self.sessions.get_or_create(session_id)
+        call = _call_key(hook_input)
+        if session.denied_call == call:
+            return session.denied_result
+        session.denied_call = None
 
         span = self.converter.to_span(hook_input, tool_use_id, is_post=False)
         context = self.sessions.get_context(
@@ -138,6 +160,9 @@ class DetectionBridge:
         self.sessions.add_span(session_id, span)
         execution_time_ms = (time.perf_counter() - start_time) * 1000
         bridge_result = self._build_pre_tool_result(result, execution_time_ms)
+        if bridge_result.should_block:
+            session.denied_call, session.denied_result = call, bridge_result
+            session.recent_spans.clear()
         self._record_pre_tool_outcome(
             session_id=session_id,
             tool_name=tool_name,
@@ -239,9 +264,6 @@ class DetectionBridge:
         result: RealtimeResult,
         bridge_result: BridgeResult,
     ) -> None:
-        if bridge_result.should_block and result.block_reason:
-            self.sessions.block(session_id, result.block_reason)
-
         if self.config.log_detections and result.severity > 0:
             logger.info(
                 f"PreToolUse detection: tool={tool_name} "
@@ -287,7 +309,7 @@ class DetectionBridge:
         if not self._should_analyze(tool_name):
             return BridgeResult(execution_time_ms=0)
 
-        session_id = hook_input.get("session_id", "unknown")
+        session_id = _session_key(hook_input)
 
         # Apply chaos experiments to tool output
         if self.config.chaos and self.config.chaos.is_active:
@@ -298,18 +320,20 @@ class DetectionBridge:
         # Convert to span (with response)
         span = self.converter.to_span(hook_input, tool_use_id, is_post=True)
 
-        # Always add to session history
+        # The detectors add the current call themselves, so the history they get
+        # must not hold it already.
+        context = self.sessions.get_context(
+            session_id, window=self.config.context_window + 1
+        )
+        context["recent_spans"] = [
+            s for s in context["recent_spans"] if s.span_id != span.span_id
+        ][: self.config.context_window]
         self.sessions.add_span(session_id, span)
 
         if not self.config.enable_recovery:
             return BridgeResult(
                 execution_time_ms=(time.perf_counter() - start_time) * 1000
             )
-
-        # Get context for analysis
-        context = self.sessions.get_context(
-            session_id, window=self.config.context_window
-        )
 
         # Run detection (with timeout)
         try:
@@ -436,7 +460,7 @@ class DetectionBridge:
         issue_text = "\n".join(f"- {i}" for i in issues[:3])
 
         if blocked:
-            return f"""[MAO Detection: BLOCKED]
+            return f"""[Pisama: BLOCKED]
 Severity: {severity}/100
 
 Issues detected:
@@ -445,7 +469,7 @@ Issues detected:
 This tool call has been blocked. Please try a different approach.
 Consider: stopping repetitive patterns, changing strategy, or asking the user for guidance."""
         else:
-            return f"""[MAO Detection: Warning]
+            return f"""[Pisama: Warning]
 Severity: {severity}/100
 
 Issues detected:
@@ -484,7 +508,7 @@ Consider adjusting your approach to avoid potential failure patterns."""
                     f"- {r}" for r in rec_lines
                 )
 
-        return f"""[MAO Detection: Recovery Guidance]
+        return f"""[Pisama: Recovery Guidance]
 Severity: {severity}/100
 
 Pattern detected:
@@ -504,7 +528,7 @@ Adjust your approach to prevent this pattern from continuing."""
         """
         reason = self.sessions.get_block_reason(session_id) or "repeated violations"
 
-        return f"""[MAO Detection: Session Blocked]
+        return f"""[Pisama: Session Blocked]
 This session has been blocked due to: {reason}
 
 To continue, the user must acknowledge and reset the session."""
