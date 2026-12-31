@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 
+from pisama._analyze import default_detectors
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -334,7 +336,7 @@ class TestPisamaAnalyze:
             },
         )
         result = json.loads(resp["result"]["content"][0]["text"])
-        assert result["total_detectors_run"] > 10
+        assert result["total_detectors_run"] == len(default_detectors())
         assert isinstance(result["detection_results"], list)
 
     def test_finds_loop_in_full_analysis(self, mcp: McpClient) -> None:

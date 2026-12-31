@@ -175,7 +175,7 @@ def test_cli_analyze_emits_machine_readable_results_for_captured_trace(
     assert result.exit_code == 1, result.output
     payload = json.loads(result.output)
     assert payload["trace_id"]
-    assert payload["detectors_run"] >= 20
+    assert payload["detectors_run"] == len(default_detectors())
     assert any(issue["type"] == "loop" for issue in payload["issues"])
 
 
