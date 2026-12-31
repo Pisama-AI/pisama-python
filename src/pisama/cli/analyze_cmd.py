@@ -10,6 +10,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
+from pisama._addons import HINT, suppliers
 from pisama._analyze import analyze
 from pisama.output.terminal import display_analysis_result
 from pisama.scrubber import format_report, scrub_file
@@ -78,6 +79,9 @@ def analyze_cmd(path: str, min_severity: int, output_json: bool, scrub: bool) ->
         _print_json(result)
     else:
         display_analysis_result(result)
+        # Only for a person at a terminal, never in piped output or CI logs.
+        if sys.stdout.isatty() and not suppliers():
+            console.print(HINT, style="dim", markup=False, highlight=False)
 
     # Explicit detector errors fail independently of finding severity.
     if result.critical_issues or result.has_detector_errors:

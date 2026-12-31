@@ -303,6 +303,25 @@ least three times and got the same result each time. `injection` and `citation` 
 than half of the faults in our own test cases, and `injection` does not look inside tool
 results.
 
+### More prompt injections with an add-on
+
+```bash
+pip install pisama-detectors
+```
+
+With [`pisama-detectors`](https://github.com/Pisama-AI/pisama-detectors) 0.4.0 or
+later installed, `injection` finds what the built-in check finds and more, and it also
+reads what tools and searches returned. On 1,313 public jailbreaks it flagged 962, and
+the built-in check alone 614. On 35,216 ordinary requests both flagged the same 10.
+Attacks in a tool's answer that avoid the usual wording are mostly missed.
+
+The add-on also replaces the opt-in `persona_drift` check. There is nothing to
+configure, and `pisama detectors` shows where each check comes from. The live agent
+hooks keep the built-in checks.
+
+The add-on is source-available under the Business Source License 1.1, not MIT.
+`pisama` works the same without it.
+
 ### Opt-in detectors
 
 These 25 detectors only run when you name them:

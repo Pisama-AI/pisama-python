@@ -38,11 +38,12 @@ class LocalAnalyzer:
     """Runs detection using pisama-core directly -- no HTTP, no API key."""
 
     def __init__(self) -> None:
-        # Trigger detector auto-registration
-        import pisama_core.detection.detectors  # noqa: F401
         from pisama_core.detection.orchestrator import DetectionOrchestrator
 
-        self.orchestrator = DetectionOrchestrator()
+        # Importing it triggers detector auto-registration
+        from pisama._addons import detector_registry
+
+        self.orchestrator = DetectionOrchestrator(registry=detector_registry())
         self.session = SessionStore()
 
     # -- public API ---------------------------------------------------------
