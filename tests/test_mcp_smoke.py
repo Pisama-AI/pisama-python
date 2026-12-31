@@ -19,7 +19,8 @@ from typing import Any
 
 import pytest
 
-from pisama._analyze import default_detectors
+from pisama_core import registry
+from pisama_core.traces.enums import Platform
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -336,7 +337,7 @@ class TestPisamaAnalyze:
             },
         )
         result = json.loads(resp["result"]["content"][0]["text"])
-        assert result["total_detectors_run"] == len(default_detectors())
+        assert result["total_detectors_run"] == len(registry.get_for_platform(Platform.GENERIC))
         assert isinstance(result["detection_results"], list)
 
     def test_finds_loop_in_full_analysis(self, mcp: McpClient) -> None:
