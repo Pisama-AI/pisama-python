@@ -354,3 +354,30 @@ def test_cli_json_mode_emits_diagnosis_json(
     parsed = json.loads(out)
     assert "diagnosis" in parsed
     assert parsed["diagnosis"]["has_failures"] is False
+
+
+def _state(state: str, reason: str = "") -> dict:
+    """What OpenHands' ``event_to_dict`` makes of an ``AgentStateChangedObservation``."""
+    return {
+        "observation": "agent_state_changed",
+        "content": "",
+        "extras": {"agent_state": state, "reason": reason},
+    }
+
+
+def test_synthesized_trajectory_says_why_the_run_stopped():
+    limit = "RuntimeError: Agent reached maximum iteration. Current iteration: 30"
+    adapter = OpenHandsEventStreamAdapter()
+    adapter.on_observation(_state("running"))
+    adapter.on_action({"action": "run", "args": {"command": "ls"}})
+    adapter.on_observation({"observation": "run", "content": "a.txt"})
+    adapter.on_observation(_state("error", limit))
+
+    trajectory = adapter._synthesize_trajectory()
+    assert trajectory["extra"] == {"error": limit}
+    assert len(trajectory["steps"]) == 1  # a state is not a step
+
+    # The user let it go on, and it finished
+    adapter.on_observation(_state("running"))
+    adapter.on_observation(_state("finished"))
+    assert "extra" not in adapter._synthesize_trajectory()

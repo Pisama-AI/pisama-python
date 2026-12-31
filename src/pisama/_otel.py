@@ -97,7 +97,9 @@ def make_span(
     start = start_ns if start_ns is not None else _now_ns()
     end = start + max(0, duration_ms) * 1_000_000
 
-    attrs = [attr("gen_ai.agent.name", agent_name), attr("gen_ai.request.model", model)]
+    attrs = [attr("gen_ai.agent.name", agent_name)]
+    if model:
+        attrs.append(attr("gen_ai.request.model", model))
     if prompt:
         attrs.append(attr("gen_ai.content.prompt", prompt))
     if response:

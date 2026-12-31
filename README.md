@@ -218,6 +218,24 @@ client = anthropic.Anthropic()
 response = client.messages.create(...)  # traced automatically
 ```
 
+Each call is a trace of its own, and only a call that fails says so. Put a whole run in
+`run()`, and its calls become one trace that also says why the run ended:
+
+```python
+with pisama.auto.run("order-agent") as run:
+    for _ in range(10):
+        if step():  # your code: one model call and its tools
+            break
+    else:
+        run.stopped("step limit of 10 reached")
+```
+
+An exception that leaves the block is recorded with its text, a timeout or a cancelled
+task included. Only your code knows that it stopped at a limit, so say it with
+`run.stopped()`. A program that is killed can't send its last calls. To have them sent when
+a time limit or a container stop ends it with SIGTERM, let Python exit in order:
+`signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))`.
+
 This used to require the standalone `pisama-auto` package. That package still
 works and stays fully supported for existing installs; `pisama[auto]` is the
 same code, folded into the base package so there is one less dependency to
@@ -241,6 +259,7 @@ options = ClaudeAgentOptions(
     hooks={
         "PreToolUse": [HookMatcher(hooks=[pre_tool_use_hook])],
         "PostToolUse": [HookMatcher(hooks=[post_tool_use_hook])],
+        "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_hook])],
     }
 )
 ```
@@ -248,6 +267,8 @@ options = ClaudeAgentOptions(
 The pre-tool hook stops a call that repeats the one before it for the fifth time
 in a row, and tells the model why. The agent can carry on with another call. To
 only warn, call `configure_bridge(enable_blocking=False)` from `pisama.agents`.
+The hooks check tool calls while the agent runs. They don't upload the run, and don't
+see how it ended: the SDK says that in its `ResultMessage` (`error_max_turns`, for example).
 
 Active self-check is available the same way:
 

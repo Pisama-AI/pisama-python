@@ -4,6 +4,30 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+### Added
+
+- `pisama.auto.run("agent name")` records a whole run as one trace: the recorded model
+  calls inside the `with` block belong to it, and it says when an exception, a timeout or a
+  cancellation ended the run. `run.stopped("step limit reached")` says it for a loop that
+  just stops.
+- Recorded model calls carry the standard `gen_ai.response.finish_reasons`, next to the
+  older names. For the OpenAI Responses API that includes why a reply is incomplete.
+- `post_tool_use_hook` can be registered for the Claude Agent SDK's `PostToolUseFailure`.
+  The SDK reports a failed tool only there, so until now it was not seen.
+- `build_trace_from_langgraph_events()` marks an event with an `error` as failed.
+
+### Fixed
+
+- `LangGraphTracer` no longer breaks the graph it records. With current LangChain versions
+  every run ended in an `AttributeError`. It now records the graph, its nodes, model calls
+  and tools, and sends the run also when it fails, times out or reaches its step limit.
+- A streamed reply that times out or is cancelled was recorded as a success.
+- A Responses API reply with the status "failed" was recorded as a success.
+- `pisama watch` says when the program itself ended with an error or was killed.
+  It showed a green result then.
+- `OpenHandsEventStreamAdapter` sends the reason with which OpenHands stopped, such as its
+  iteration limit. State changes are no longer sent as empty steps.
+
 ## [0.10.0] - 2026-12-31
 
 ### Added

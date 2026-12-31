@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import signal
 import threading
 from dataclasses import dataclass
 from typing import Any, Collection, Optional, Sequence
@@ -190,6 +191,15 @@ class _SpanInfo:
     trace_id: str
 
 
+def _how_it_ended(exit_code: int) -> str:
+    if exit_code > 0:
+        return f"ended with exit code {exit_code}."
+    try:
+        return f"was stopped by {signal.Signals(-exit_code).name}."
+    except ValueError:
+        return f"was stopped by signal {-exit_code}."
+
+
 class WatchDisplay:
     """Real-time terminal display for pisama watch.
 
@@ -283,8 +293,8 @@ class WatchDisplay:
                 f"{issue.type}: {issue.summary}"
             )
 
-    def show_summary(self, detection_failed: bool = False) -> None:
-        """Print final summary after the subprocess exits."""
+    def show_summary(self, detection_failed: bool = False, exit_code: int = 0) -> None:
+        """Print final summary after the subprocess exits. ``exit_code``: as Popen gives it."""
         out = Console()
         out.print()
 
@@ -312,6 +322,10 @@ class WatchDisplay:
             header_text = f"Found {issue_count} issue{'s' if issue_count != 1 else ''}"
             if critical:
                 header_text += f" ({critical} critical)"
+
+        if exit_code:
+            header_style = header_style.replace("green", "yellow")
+            header_text = f"The program {_how_it_ended(exit_code)}\n{header_text}"
 
         out.print(
             Panel(

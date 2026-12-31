@@ -98,6 +98,10 @@ class HookInputConverter:
             if tool_response.get("is_error"):
                 status = SpanStatus.ERROR
                 error_message = str(tool_response.get("output", "Unknown error"))
+        # PostToolUseFailure, which the SDK calls instead of PostToolUse when a tool fails
+        if is_post and hook_input.get("error"):
+            status = SpanStatus.ERROR
+            error_message = str(hook_input["error"])
 
         # Build attributes
         attributes: dict[str, Any] = {

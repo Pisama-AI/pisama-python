@@ -9,13 +9,13 @@ from ..types import HookContext, HookInput
 logger = logging.getLogger(__name__)
 
 
-def _recovery_output(message: Optional[str]) -> dict[str, Any]:
+def _recovery_output(message: Optional[str], input_data: HookInput) -> dict[str, Any]:
     """Show guidance to the user (``systemMessage``) and the model (``additionalContext``)."""
     if not message:
         return {}
     return {
         "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
+            "hookEventName": input_data.get("hook_event_name", "PostToolUse"),
             "additionalContext": message,
         },
         "systemMessage": message,
@@ -29,7 +29,8 @@ async def post_tool_use_hook(
 ) -> dict[str, Any]:
     """PostToolUse hook for failure capture and recovery.
 
-    This hook is called after each tool execution and can:
+    Register it for PostToolUseFailure too: the SDK reports a tool that failed there, and
+    not in PostToolUse. The hook is called after each tool execution and can:
     - Capture trace data for analysis
     - Give the model recovery guidance via additionalContext
 
@@ -46,7 +47,10 @@ async def post_tool_use_hook(
 
         # Register with Claude Agent SDK
         options = ClaudeAgentOptions(
-            hooks={"PostToolUse": [HookMatcher(hooks=[post_tool_use_hook])]}
+            hooks={
+                "PostToolUse": [HookMatcher(hooks=[post_tool_use_hook])],
+                "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_hook])],
+            }
         )
     """
     if not tool_use_id:
@@ -58,7 +62,7 @@ async def post_tool_use_hook(
     try:
         result = await bridge.analyze_post_tool(input_data, tool_use_id)
 
-        return _recovery_output(result.system_message)
+        return _recovery_output(result.system_message, input_data)
 
     except Exception as e:
         logger.error(f"PostToolUse hook error: {e}", exc_info=True)
@@ -118,7 +122,8 @@ class PostToolUseHook:
         try:
             result = await self.bridge.analyze_post_tool(input_data, tool_use_id)
 
-            return _recovery_output(result.system_message if self.inject_recovery else None)
+            message = result.system_message if self.inject_recovery else None
+            return _recovery_output(message, input_data)
         except Exception as e:
             logger.error(f"PostToolUse error: {e}")
             return {}

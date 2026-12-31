@@ -18,6 +18,7 @@ class HookInput(TypedDict, total=False):
     tool_name: str
     tool_input: dict[str, Any]
     tool_response: Any  # PostToolUse only
+    error: str  # PostToolUseFailure only
 
     # Session info
     session_id: str

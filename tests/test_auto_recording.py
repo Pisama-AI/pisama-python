@@ -6,9 +6,11 @@ be recorded once, with the tool the model asked for.
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import anthropic
@@ -18,6 +20,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from pisama import auto
 from pisama.auto import _tracer
 from pisama.auto.patches import anthropic_patch, openai_patch
 
@@ -26,6 +29,14 @@ ASK = [{"role": "user", "content": "go"}]
 ANTHROPIC = {"model": "m", "max_tokens": 9, "messages": ASK}
 CHAT = {"model": "m", "messages": ASK}
 RESPONSE = {"model": "m", "input": ASK}
+# Without an exception, so only the reply says it
+ENDINGS = {
+    "failed": {"status": "failed", "error": {"code": "server_error", "message": "It broke"}},
+    "incomplete": {
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+    },
+}
 
 
 class _Model(BaseHTTPRequestHandler):
@@ -39,12 +50,17 @@ class _Model(BaseHTTPRequestHandler):
         kind = {"messages": "anthropic", "completions": "chat", "responses": "response"}[
             self.path.split("?")[0].rsplit("/", 1)[1]
         ]
+        if request["model"] in ("failed", "incomplete"):
+            return self._json({**self.response(), "output": [], **ENDINGS[request["model"]]})
         if not request.get("stream"):
             return self._json(getattr(self, kind)())
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for event in getattr(self, f"{kind}_events")():
+            if request["model"] == "stalls" and event["type"] == "content_block_delta":
+                time.sleep(1)
+                return
             name = f"event: {event['type']}\n" if "type" in event else ""
             self.wfile.write(f"{name}data: {json.dumps(event)}\n\n".encode())
         if kind == "chat":
@@ -395,3 +411,103 @@ def test_patching_twice_records_once(server, spans) -> None:
     assert anthropic_create(server) == "hi"
     names = sorted(span.name for span in spans.get_finished_spans())
     assert names == ["execute_tool read", "gen_ai.chat m"]
+
+
+def _calls(spans):
+    return [span for span in spans.get_finished_spans() if span.name.startswith("gen_ai.")]
+
+
+def _stream(url, stream_or_create):
+    client = _anthropic(url).with_options(timeout=0.3)
+    ask = {**ANTHROPIC, "model": "stalls"}
+    if stream_or_create == "stream":
+        return client.messages.stream(**ask)
+    return client.messages.create(**ask, stream=True)
+
+
+@pytest.mark.parametrize("way", ["stream", "create"])
+def test_a_stream_that_times_out_says_so(server, spans, way) -> None:
+    with pytest.raises(anthropic.APITimeoutError):
+        with _stream(server, way) as stream:
+            for _ in stream:
+                pass
+    (span,) = _calls(spans)
+    assert span.status.status_code.name == "ERROR"
+    assert span.attributes["error.type"] == "APITimeoutError"
+    assert span.attributes["gen_ai.response.model"] == "m"
+
+
+async def test_a_cancelled_stream_says_so(server, spans) -> None:
+    client = _anthropic(server, anthropic.AsyncAnthropic)
+
+    async def read():
+        ask = {**ANTHROPIC, "model": "stalls"}
+        async for _ in await client.messages.create(**ask, stream=True):
+            pass
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(read(), 0.4)
+    (span,) = _calls(spans)
+    assert span.attributes["error.type"] == "CancelledError"
+    assert span.status.description == "CancelledError"
+
+
+def test_a_generator_closed_early_is_no_error(server, spans) -> None:
+    def texts():
+        with _anthropic(server).messages.stream(**ANTHROPIC) as stream:
+            yield from stream.text_stream
+
+    reader = texts()
+    next(reader)
+    reader.close()
+    (span,) = _calls(spans)
+    assert span.status.status_code.name == "UNSET"
+
+
+def test_a_reply_says_why_it_ended(server, spans) -> None:
+    client = _openai(server)
+    client.responses.create(**{**RESPONSE, "model": "incomplete"})
+    client.responses.create(**{**RESPONSE, "model": "failed"})
+    _anthropic(server).messages.create(**ANTHROPIC)
+    cut_off, failed, asked = _calls(spans)
+    assert cut_off.attributes["gen_ai.response.finish_reasons"] == ("max_output_tokens",)
+    assert failed.status.status_code.name == "ERROR"
+    assert failed.status.description == "server_error: It broke"
+    assert asked.attributes["gen_ai.response.finish_reasons"] == ("tool_use",)
+
+
+def test_a_run_holds_its_calls_and_says_that_it_reached_its_limit(server, spans) -> None:
+    with auto.run("finder") as run:
+        for _ in range(2):
+            _anthropic(server).messages.create(**ANTHROPIC)
+        run.stopped("step limit of 2 reached")
+    whole = spans.get_finished_spans()[-1]
+    assert whole.name == "invoke_agent finder"
+    assert whole.attributes["gen_ai.agent.name"] == "finder"
+    assert whole.status.description == "step limit of 2 reached"
+    calls = _calls(spans)
+    assert len(calls) == 2
+    assert {call.parent.span_id for call in calls} == {whole.context.span_id}
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (KeyError("item"), "KeyError: 'item'"),
+        (TimeoutError(), "TimeoutError"),
+        (asyncio.CancelledError(), "CancelledError"),
+        (SystemExit(143), "SystemExit: 143"),
+        (SystemExit(0), None),
+        (None, None),
+    ],
+)
+def test_a_run_says_what_ended_it(spans, error, said) -> None:
+    try:
+        with auto.run("finder"):
+            if error is not None:
+                raise error
+    except BaseException as raised:
+        assert raised is error
+    (span,) = spans.get_finished_spans()
+    assert span.status.description == said
+    assert span.status.status_code.name == ("ERROR" if said else "UNSET")

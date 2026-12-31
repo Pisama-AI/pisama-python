@@ -27,6 +27,8 @@ class Reply:
     model: str | None = None
     # The attribute that holds why the model stopped, and its value
     stop: tuple[str, str] | None = None
+    # What the provider says went wrong, for a reply that came back as failed
+    error: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
     tool_calls: list[tuple[str, Any]] = field(default_factory=list)
@@ -80,12 +82,18 @@ class CallSpan:
             self.span, end_on_exit=False, record_exception=False, set_status_on_exception=False
         )
 
-    def finish(self, read: Callable[[], Reply] | None = None) -> None:
+    def finish(
+        self, read: Callable[[], Reply] | None = None, error: BaseException | None = None
+    ) -> None:
+        """End the span. ``error``: what stopped the program from reading the whole reply."""
         if self._ended:
             return
         self._ended = True
         if read is not None:
             _quietly(lambda: self._reply(read()))
+        # A generator that is closed early, as web servers do with streams, is no error
+        if error is not None and not isinstance(error, GeneratorExit):
+            self._failed(type(error).__name__, str(error))
         self.span.end()
 
     def _reply(self, reply: Reply) -> None:
@@ -94,6 +102,11 @@ class CallSpan:
         self.span.set_attribute("gen_ai.response.model", reply.model or self.model)
         if reply.stop:
             self.span.set_attribute(*reply.stop)
+            if reply.stop[1]:
+                # The name in the GenAI semantic conventions
+                self.span.set_attribute("gen_ai.response.finish_reasons", [reply.stop[1]])
+        if reply.error:
+            self._failed("model_error", reply.error)
         if reply.input_tokens is not None or reply.output_tokens is not None:
             sent, received = reply.input_tokens or 0, reply.output_tokens or 0
             self.span.set_attribute("gen_ai.usage.input_tokens", sent)
@@ -103,13 +116,12 @@ class CallSpan:
             record_tool_call(name, arguments)
 
     def fail(self, error: BaseException) -> None:
-        if self._ended:
-            return
-        self._ended = True
-        self.span.set_attribute("error.type", type(error).__name__)
-        self.span.set_attribute("error.message", str(error)[:500])
-        self.span.set_status(StatusCode.ERROR, str(error)[:200])
-        self.span.end()
+        self.finish(error=error)
+
+    def _failed(self, kind: str, message: str) -> None:
+        self.span.set_attribute("error.type", kind)
+        self.span.set_attribute("error.message", message[:500])
+        self.span.set_status(StatusCode.ERROR, message[:200] or kind)
 
 
 class RecordedStream(wrapt.ObjectProxy):
@@ -128,8 +140,8 @@ class RecordedStream(wrapt.ObjectProxy):
         _quietly(lambda: self._self_reader.add(event))
         return event
 
-    def _self_done(self) -> None:
-        self._self_call.finish(lambda: self._self_reader.reply)
+    def _self_done(self, error: BaseException | None = None) -> None:
+        self._self_call.finish(lambda: self._self_reader.reply, error)
 
     def __iter__(self):
         return self
@@ -140,8 +152,8 @@ class RecordedStream(wrapt.ObjectProxy):
         except StopIteration:
             self._self_done()
             raise
-        except Exception as error:
-            self._self_call.fail(error)
+        except BaseException as error:
+            self._self_done(error)
             raise
 
     def __aiter__(self):
@@ -153,8 +165,8 @@ class RecordedStream(wrapt.ObjectProxy):
         except StopAsyncIteration:
             self._self_done()
             raise
-        except Exception as error:
-            self._self_call.fail(error)
+        except BaseException as error:  # also when the task is cancelled
+            self._self_done(error)
             raise
 
     def __enter__(self):
@@ -162,7 +174,7 @@ class RecordedStream(wrapt.ObjectProxy):
         return self
 
     def __exit__(self, kind, error, traceback):
-        self._self_done()
+        self._self_done(error)
         return self.__wrapped__.__exit__(kind, error, traceback)
 
     async def __aenter__(self):
@@ -170,7 +182,7 @@ class RecordedStream(wrapt.ObjectProxy):
         return self
 
     async def __aexit__(self, kind, error, traceback):
-        self._self_done()
+        self._self_done(error)
         return await self.__wrapped__.__aexit__(kind, error, traceback)
 
     def close(self):
@@ -202,31 +214,31 @@ class RecordedManager(wrapt.ObjectProxy):
         self._self_call = self._self_start()
         try:
             self._self_stream = self.__wrapped__.__enter__()
-        except Exception as error:
+        except BaseException as error:
             self._self_call.fail(error)
             raise
         return self._self_stream
 
     def __exit__(self, kind, error, traceback):
-        self._self_leave()
+        self._self_leave(error)
         return self.__wrapped__.__exit__(kind, error, traceback)
 
     async def __aenter__(self):
         self._self_call = self._self_start()
         try:
             self._self_stream = await self.__wrapped__.__aenter__()
-        except Exception as error:
+        except BaseException as error:
             self._self_call.fail(error)
             raise
         return self._self_stream
 
     async def __aexit__(self, kind, error, traceback):
-        self._self_leave()
+        self._self_leave(error)
         return await self.__wrapped__.__aexit__(kind, error, traceback)
 
-    def _self_leave(self) -> None:
+    def _self_leave(self, error: BaseException | None) -> None:
         if self._self_call is not None:
-            self._self_call.finish(lambda: self._self_read(self._self_stream))
+            self._self_call.finish(lambda: self._self_read(self._self_stream), error)
 
 
 def _body(response: Any) -> Any:
