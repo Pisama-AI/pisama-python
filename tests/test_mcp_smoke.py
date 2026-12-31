@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from pisama_core import registry
 from pisama_core.traces.enums import Platform
 
