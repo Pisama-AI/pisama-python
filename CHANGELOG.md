@@ -4,7 +4,7 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
-## [0.8.1] - Unreleased
+## [0.8.1] - 2026-12-31
 
 ### Fixed
 
