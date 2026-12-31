@@ -24,15 +24,15 @@ console = Console(stderr=True)
     help="Only show issues at or above this severity (0-100).",
 )
 def watch(command: tuple[str, ...], min_severity: int) -> None:
-    """Watch a Python process for agent failures.
+    """Run a Python program and check its model calls when it ends.
 
-    Launches COMMAND as a subprocess with automatic OTEL instrumentation,
-    receives spans via a local OTLP collector, and runs Pisama detection
-    in real time.
+    Records calls that the program makes with the synchronous anthropic and
+    openai clients, and the tools the model asks for in them. Async clients
+    are not recorded, nor are tool calls in a streamed reply. Nothing leaves
+    this machine.
 
-    Requires pisama-auto to be installed in the target environment for
-    auto-instrumentation. Without it the subprocess runs normally but
-    no spans are collected.
+    Needs pisama[auto] in the environment that runs the program. If nothing
+    was recorded, the summary says so.
 
     Usage:
 
@@ -42,15 +42,11 @@ def watch(command: tuple[str, ...], min_severity: int) -> None:
     """
     import asyncio
 
+    from pisama_core.traces import Trace
+
     from pisama._analyze import async_analyze
     from pisama.collector.local_collector import LocalCollector
     from pisama.output.terminal import WatchDisplay
-
-    # Locate the bootstrap script
-    bootstrap_path = Path(__file__).parent.parent / "collector" / "_bootstrap.py"
-    if not bootstrap_path.exists():
-        console.print(f"[red]Error:[/red] Could not find bootstrap script at {bootstrap_path}")
-        sys.exit(1)
 
     # Set up display
     display = WatchDisplay(min_severity=min_severity)
@@ -82,24 +78,10 @@ def watch(command: tuple[str, ...], min_severity: int) -> None:
     env["OTEL_EXPORTER_OTLP_ENDPOINT"] = f"http://127.0.0.1:{port}"
     env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/json"
 
-    # Set PYTHONSTARTUP for auto-instrumentation, but preserve any existing
-    existing_startup = env.get("PYTHONSTARTUP", "")
-    env["PYTHONSTARTUP"] = str(bootstrap_path)
-    if existing_startup:
-        env["_PISAMA_ORIGINAL_PYTHONSTARTUP"] = existing_startup
-
-    # Check if pisama-auto is importable
-    try:
-        import importlib.util
-
-        if importlib.util.find_spec("pisama_auto") is None:
-            console.print(
-                "[yellow]Warning:[/yellow] pisama-auto is not installed. "
-                "Auto-instrumentation will not work.\n"
-                "Install with: [bold]pip install pisama[auto][/bold]"
-            )
-    except Exception:
-        pass
+    # Python imports sitecustomize.py from this folder when the program starts
+    watch_site = str(Path(__file__).parent.parent / "collector" / "watch_site")
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [watch_site, env.get("PYTHONPATH")]))
+    env["PISAMA_WATCH_ENDPOINT"] = f"http://127.0.0.1:{port}/v1/traces"
 
     console.print(f"[dim]Running: {' '.join(command)}[/dim]")
     console.print()
@@ -130,12 +112,16 @@ def watch(command: tuple[str, ...], min_severity: int) -> None:
         display.stop()
 
     # Run detection on all collected traces
-    traces = collector.get_traces()
     collector.stop()
+    # Each call arrives as a trace of its own. One run is one trace, or a tool
+    # called again and again would look like many single calls.
+    spans = [span for trace in collector.get_traces() for span in trace.spans]
+    spans.sort(key=lambda span: span.start_time)
+    traces = [Trace(trace_id=spans[0].trace_id or "watch", spans=spans)] if spans else []
 
     detection_failed = False
     if traces:
-        console.print(f"\n[dim]Running detection on {len(traces)} trace(s)...[/dim]")
+        console.print(f"\n[dim]Checking {len(spans)} recorded call(s)...[/dim]")
         for trace in traces:
             try:
                 result = asyncio.run(async_analyze(trace))
@@ -153,7 +139,7 @@ def watch(command: tuple[str, ...], min_severity: int) -> None:
                 )
 
     # Show summary
-    display.show_summary()
+    display.show_summary(detection_failed=detection_failed)
 
     # Exit with code from subprocess (or 1 if critical issues)
     exit_code = proc.returncode if proc.returncode else 0

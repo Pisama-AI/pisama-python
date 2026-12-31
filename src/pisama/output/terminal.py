@@ -283,16 +283,29 @@ class WatchDisplay:
                 f"{issue.type}: {issue.summary}"
             )
 
-    def show_summary(self) -> None:
+    def show_summary(self, detection_failed: bool = False) -> None:
         """Print final summary after the subprocess exits."""
         out = Console()
         out.print()
 
         # Summary header
         issue_count = len(self._issues)
-        if issue_count == 0:
+        if self._span_count == 0:
+            header_style = "yellow bold"
+            header_text = (
+                "Nothing was recorded, so this run was not checked.\n"
+                "Pisama Watch records the synchronous anthropic and openai Python clients, "
+                "and needs pisama[auto] in the environment that runs the program. "
+                "For anything else, save a trace and run pisama analyze."
+            )
+        elif issue_count == 0 and detection_failed:
+            header_style = "yellow bold"
+            header_text = "Some checks failed to run, so this run was not fully checked"
+        elif issue_count == 0:
             header_style = "green bold"
-            header_text = "No issues detected"
+            header_text = f"No issues detected in {self._span_count} recorded calls"
+            if self.min_severity:
+                header_text += f" at severity {self.min_severity} or above"
         else:
             critical = sum(1 for i in self._issues if i.severity >= 60)
             header_style = "red bold" if critical else "yellow bold"

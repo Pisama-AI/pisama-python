@@ -44,10 +44,8 @@ def _attempt_inline_heal(
 def _heal_output(healing: HealingResult) -> dict[str, Any]:
     """Build a `permissionDecision: deny` hook payload that carries the patch.
 
-    `deny` (vs `block`) signals to Claude SDK and LangGraph that the
-    current step is rejected but the agent may proceed after taking the
-    `systemMessage` into account — which is exactly the in-loop self-heal
-    semantics. If we returned `block`, the agent would stop hard.
+    The current call is rejected and the agent carries on. The patch goes in
+    the reason, because the model reads that and not `systemMessage`.
     """
     patch = (
         healing.prompt_patch
@@ -58,7 +56,7 @@ def _heal_output(healing: HealingResult) -> dict[str, Any]:
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": (
-                "Pisama auto-healed in-loop (SAFE fix). Retry with the patched system message."
+                f"Pisama stopped this call and suggests a SAFE fix. Retry with it: {patch}"
             ),
         },
         "systemMessage": patch,
@@ -72,6 +70,12 @@ def _escalation_output(healing: HealingResult, fallback: dict[str, Any]) -> dict
         f"\n\nPisama escalated this failure (risk: {healing.risk_level}). "
         f"Review at {healing.approval_url}" if healing.approval_url else ""
     )
+    decision = output.get("hookSpecificOutput")
+    if extra and decision:
+        output["hookSpecificOutput"] = {
+            **decision,
+            "permissionDecisionReason": decision["permissionDecisionReason"] + extra,
+        }
     existing_msg = output.get("systemMessage") or ""
     output["systemMessage"] = (existing_msg + extra).strip() or healing.message
     return output
@@ -87,12 +91,11 @@ async def pre_tool_use_hook(
     """PreToolUse hook for real-time failure prevention.
 
     Default behaviour is observe-and-block: detection runs, severe
-    findings return `permissionDecision: block`. When `auto_heal=True`
-    (or `PISAMA_AUTO_HEAL=1` in env), a SAFE-risk fix is fetched
-    synchronously via `heal_now()` and surfaced as a `permissionDecision:
-    deny` plus systemMessage patch — Claude SDK and LangGraph naturally
-    retry the step with the patched context, breaking the loop in-loop.
-    DANGEROUS fixes still block; the systemMessage carries an approval URL.
+    findings return `permissionDecision: deny` for that call only, and the
+    agent carries on. When `auto_heal=True` (or `PISAMA_AUTO_HEAL=1` in env),
+    a SAFE-risk fix is fetched synchronously via `heal_now()` and added to the
+    reason, which the model reads. DANGEROUS fixes still deny the call; the
+    reason carries an approval URL.
 
     Args:
         input_data: Contains tool_name, tool_input, session_id
@@ -172,7 +175,7 @@ class PreToolUseHook:
         hook = PreToolUseHook(bridge=bridge, fail_open=True)
 
         # Register with agent
-        agent.hooks.pre_tool_use = hook
+        options = ClaudeAgentOptions(hooks={"PreToolUse": [HookMatcher(hooks=[hook])]})
     """
 
     def __init__(

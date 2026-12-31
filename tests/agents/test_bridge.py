@@ -73,7 +73,7 @@ class TestBridgeResult:
         )
         output = result.to_hook_output()
         assert "hookSpecificOutput" in output
-        assert output["hookSpecificOutput"]["permissionDecision"] == "block"
+        assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
 
     def test_to_hook_output_with_message(self):
         """Should include system message when present."""

@@ -4,6 +4,34 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-31
+
+### Fixed
+
+- `client.messages.stream()` works after `pisama.auto.init()` and under
+  `pisama watch`. The program got the wrong object, so `stream.text_stream`
+  raised `AttributeError`.
+- The live hooks stop a call in the Claude Agent SDK. They answered `block`,
+  which the SDK rejects, so the call ran anyway. They now answer `deny`.
+- The model now reads the hooks' reason, warnings and recovery guidance. They
+  were in `systemMessage`, which only the user sees.
+- The live hooks count a call once. They counted it before and after it ran, so
+  the third identical call was reported as the fifth. The fifth is stopped now.
+- After stopping a call, the hooks no longer refuse every later call in the
+  session. Only the repeated call is refused, and the agent can do something else.
+- Subagents have their own history in the live hooks.
+- `pisama watch` records the program's calls. It looked for the old `pisama-auto`
+  package, and used a startup file that Python ignores for scripts.
+- `pisama watch` says so when nothing was recorded or a check failed, instead of
+  "No issues detected".
+- `create_check_tool()` works with the SDK's `SdkMcpTool`. The documented
+  `custom_tools` option does not exist.
+
+### Changed
+
+- Under `pisama watch`, `pisama.auto.init()` does nothing: the calls go to the
+  local summary and not to the platform.
+
 ## [0.8.0] - 2026-12-30
 
 Healthy runs are no longer flagged. On 40 stored real agent runs, 0.7.0 reported

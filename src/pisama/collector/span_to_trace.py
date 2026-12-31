@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -135,6 +136,15 @@ def _otel_status_to_pisama(otel_status: dict[str, Any] | None) -> SpanStatus:
     return SpanStatus.UNSET
 
 
+def _tool_arguments(arguments: Any) -> dict[str, Any]:
+    """Tool arguments arrive as a JSON string."""
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, ValueError):
+        parsed = arguments
+    return parsed if isinstance(parsed, dict) else {"value": parsed}
+
+
 def otel_span_to_pisama_span(otel_span: dict[str, Any]) -> Span:
     """Convert an OTEL span dict to a pisama_core Span.
 
@@ -178,6 +188,14 @@ def otel_span_to_pisama_span(otel_span: dict[str, Any]) -> Span:
         input_data = {"content": attrs["gen_ai.prompt"]}
     if output_data is None and "gen_ai.completion" in attrs:
         output_data = {"content": attrs["gen_ai.completion"]}
+
+    # A tool call, in the GenAI semantic conventions
+    if attrs.get("gen_ai.operation.name") == "execute_tool":
+        kind = SpanKind.TOOL
+        name = attrs.get("gen_ai.tool.name", name)
+        arguments = attrs.get("gen_ai.tool.call.arguments")
+        if input_data is None and arguments:
+            input_data = _tool_arguments(arguments)
 
     # Parse status
     status = _otel_status_to_pisama(otel_span.get("status"))

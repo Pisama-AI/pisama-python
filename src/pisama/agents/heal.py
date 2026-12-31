@@ -90,8 +90,8 @@ class HealingResult:
            generator — production agents want the snippet, not the prose.
         3. `rationale` / `description` / `title` as last-resort prose.
 
-        The SDK's PreToolUse hook surfaces this directly as the
-        `systemMessage` on a `permissionDecision: deny` payload.
+        The PreToolUse hook puts this in the reason of a
+        `permissionDecision: deny` payload.
         """
         if not self.fix:
             return None

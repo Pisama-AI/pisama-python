@@ -1,15 +1,19 @@
-"""Bootstrap script for pisama watch.
+"""Records a watched program's model calls and sends them to `pisama watch`."""
 
-Set as PYTHONSTARTUP to auto-instrument the target subprocess.
-The pisama-auto package must be installed for instrumentation to work.
-If not installed, the subprocess runs normally without instrumentation.
-"""
+from __future__ import annotations
 
-try:
-    import pisama_auto
 
-    pisama_auto.init(auto_patch=True)
-except ImportError:
-    pass  # pisama-auto not installed, skip silently
-except Exception:
-    pass  # Any other error, don't break the user's process
+def start(endpoint: str) -> None:
+    """Record this process's calls and send them to the local collector.
+
+    Runs before the user's code, so the libraries are patched when the program
+    imports them rather than imported here.
+    """
+    import wrapt
+
+    from pisama.auto._tracer import setup_watch_tracer
+    from pisama.auto.patches import _PATCHABLE, patch
+
+    setup_watch_tracer(endpoint)
+    for library in _PATCHABLE:
+        wrapt.register_post_import_hook(lambda module: patch(module.__name__), library)

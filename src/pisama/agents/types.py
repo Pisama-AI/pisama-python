@@ -23,6 +23,7 @@ class HookInput(TypedDict, total=False):
     session_id: str
     conversation_id: str
     tool_use_id: str
+    agent_id: str  # Set inside a subagent
 
     # Hook metadata
     hook_event_name: str
@@ -45,7 +46,7 @@ class HookContext(TypedDict, total=False):
 
 
 # Permission decision for PreToolUse
-PermissionDecision = Literal["allow", "block"]
+PermissionDecision = Literal["allow", "deny", "ask", "defer"]
 
 
 class HookSpecificOutput(TypedDict, total=False):
@@ -55,6 +56,7 @@ class HookSpecificOutput(TypedDict, total=False):
     permissionDecision: PermissionDecision
     permissionDecisionReason: str
     updatedInput: dict[str, Any]
+    additionalContext: str  # Text the model reads
 
 
 class HookJSONOutput(TypedDict, total=False):
@@ -64,7 +66,7 @@ class HookJSONOutput(TypedDict, total=False):
     """
 
     hookSpecificOutput: HookSpecificOutput
-    systemMessage: str  # Inject message into conversation
+    systemMessage: str  # Shown to the user; the model does not see it
     error: str  # Error message if hook fails
     continue_: bool  # Whether agent should continue (use 'continue' in actual dict)
     suppressOutput: bool  # Hide from transcript
@@ -108,7 +110,11 @@ class BridgeResult:
     framework: Optional[str] = None
 
     def to_hook_output(self) -> dict[str, Any]:
-        """Convert to Agent SDK hook output format.
+        """Convert to the Agent SDK's PreToolUse output format.
+
+        The SDK rejects an output with any other decision than allow, deny, ask
+        or defer, and then runs the call. The model reads the reason and
+        ``additionalContext``; ``systemMessage`` only reaches the user.
 
         Returns:
             Dictionary in HookJSONOutput format
@@ -118,8 +124,18 @@ class BridgeResult:
         if self.should_block:
             output["hookSpecificOutput"] = {
                 "hookEventName": "PreToolUse",
-                "permissionDecision": "block",
-                "permissionDecisionReason": self.block_reason or "Blocked by MAO detection",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": " ".join(
+                    [
+                        f"Pisama stopped this call: {self.block_reason or 'failure detected'}.",
+                        *self.recommendations[:1],
+                    ]
+                ),
+            }
+        elif self.system_message:
+            output["hookSpecificOutput"] = {
+                "hookEventName": "PreToolUse",
+                "additionalContext": self.system_message,
             }
 
         if self.system_message:

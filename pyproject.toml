@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pisama"
-version = "0.8.0"
+version = "0.8.1"
 description = "Multi-agent failure detection for production AI systems"
 readme = "README.md"
 license = "MIT"
@@ -85,6 +85,8 @@ dev = [
     # not a runtime dependency of the `auto` extra itself, since users
     # bring their own anthropic/openai client.
     "anthropic>=0.40",
+    # Test-only: tests/agents/test_claude_agent_sdk.py runs the hooks in the real SDK.
+    "claude-agent-sdk>=0.2",
     "openai>=1.50",
 ]
 
