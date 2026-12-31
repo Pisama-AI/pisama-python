@@ -176,9 +176,9 @@ read stored traces: `pisama.db` or `traces-*.jsonl` in `~/.pisama/traces/`. For
 trace files anywhere else, use `check`.
 
 `pisama watch python my_agent.py` runs a Python program and checks its calls when
-it ends (needs `pip install "pisama[auto]"`). It records the synchronous Anthropic
-and OpenAI clients, and the tools the model asks for. Async clients and the tool
-calls in streamed replies are not recorded. If nothing was recorded, it says so.
+it ends (needs `pip install "pisama[auto]"`). It records the Anthropic
+and OpenAI clients, async and streamed calls included, and the tools the model
+asks for. If nothing was recorded, it says so.
 
 ## MCP Server
 

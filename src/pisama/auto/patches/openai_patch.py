@@ -1,13 +1,15 @@
-"""Auto-instrumentation patch for the OpenAI Python SDK.
+"""Auto-instrumentation patch for the OpenAI Python SDK (v1 and later).
 
-Wraps openai.ChatCompletion.create() and the v1+ client to emit
+Records chat completions and the Responses API, sync, async and streamed, as
 OTEL spans with gen_ai.* semantic conventions.
 """
+
+from __future__ import annotations
 
 import logging
 from typing import Any
 
-import wrapt
+from pisama.auto.patches._recording import Reply, recorded_call, wrap_methods
 
 logger = logging.getLogger("pisama.auto")
 
@@ -16,74 +18,93 @@ def patch() -> None:
     """Patch the OpenAI SDK to emit OTEL spans."""
     import openai
 
-    # OpenAI v1+ uses client.chat.completions.create()
-    if hasattr(openai, "resources"):
-        completions_cls = openai.resources.chat.Completions
-        wrapt.wrap_function_wrapper(completions_cls, "create", _traced_create)
-        logger.debug("OpenAI SDK v1+ patched")
-    else:
+    if not hasattr(openai, "resources"):
         logger.warning("OpenAI SDK version not supported for auto-patching")
+        return
+
+    # `.stream()` calls `create(stream=True)` in both, so it needs no patch
+    chat = openai.resources.chat
+    call = recorded_call("openai", _read_chat, _ChatReader)
+    wrap_methods([chat.Completions, chat.AsyncCompletions], ("create", "parse"), call)
+    try:
+        from openai.resources.responses import AsyncResponses, Responses
+    except ImportError:
+        pass  # an SDK version without the Responses API
+    else:
+        call = recorded_call("openai", _read_response, _ResponseReader)
+        wrap_methods([Responses, AsyncResponses], ("create", "parse"), call)
+    logger.debug("OpenAI SDK v1+ patched")
 
 
-def _traced_create(wrapped, instance, args, kwargs) -> Any:
-    """Wrapper for chat.completions.create that adds OTEL tracing."""
-    from pisama.auto._tracer import get_tracer, record_tool_call
+def _finish(reason: str | None) -> tuple[str, str]:
+    return "gen_ai.response.finish_reason", reason or ""
 
-    tracer = get_tracer()
-    model = kwargs.get("model", "unknown")
-    span_name = f"gen_ai.chat {model}"
 
-    with tracer.start_as_current_span(span_name) as span:
-        span.set_attribute("gen_ai.system", "openai")
-        span.set_attribute("gen_ai.request.model", model)
-        span.set_attribute("gen_ai.operation.name", "chat")
+def _read_chat(completion: Any) -> Reply:
+    choices = getattr(completion, "choices", None) or []
+    usage = getattr(completion, "usage", None)
+    message = getattr(choices[0], "message", None) if choices else None
+    functions = [
+        getattr(call, "function", None) for call in getattr(message, "tool_calls", None) or []
+    ]
+    return Reply(
+        model=getattr(completion, "model", None),
+        stop=_finish(getattr(choices[0], "finish_reason", None)) if choices else None,
+        input_tokens=getattr(usage, "prompt_tokens", None),
+        output_tokens=getattr(usage, "completion_tokens", None),
+        tool_calls=[(function.name, function.arguments) for function in functions if function],
+    )
 
-        max_tokens = kwargs.get("max_tokens")
-        if max_tokens:
-            span.set_attribute("gen_ai.request.max_tokens", max_tokens)
 
-        temperature = kwargs.get("temperature")
-        if temperature is not None:
-            span.set_attribute("gen_ai.request.temperature", temperature)
+class _ChatReader:
+    """Reads the chunks of a streamed chat completion."""
 
-        messages = kwargs.get("messages", [])
-        span.set_attribute("gen_ai.request.messages_count", len(messages))
+    def __init__(self) -> None:
+        self.reply = Reply()
+        self._open: dict[int, list[str]] = {}
 
-        stream = kwargs.get("stream", False)
-        if stream:
-            span.set_attribute("gen_ai.operation.name", "chat.stream")
+    def add(self, chunk: Any) -> None:
+        self.reply.model = chunk.model or self.reply.model
+        if getattr(chunk, "usage", None):
+            self.reply.input_tokens = chunk.usage.prompt_tokens
+            self.reply.output_tokens = chunk.usage.completion_tokens
+        for choice in chunk.choices:
+            if choice.index != 0:
+                continue
+            for call in choice.delta.tool_calls or [] if choice.delta else []:
+                parts = self._open.setdefault(call.index, ["", ""])
+                if call.function:
+                    parts[0] = call.function.name or parts[0]
+                    parts[1] += call.function.arguments or ""
+            if choice.finish_reason:
+                self.reply.stop = _finish(choice.finish_reason)
+                self.reply.tool_calls += [
+                    (name, arguments) for name, arguments in self._open.values() if name
+                ]
+                self._open.clear()
 
-        try:
-            response = wrapped(*args, **kwargs)
 
-            if not stream and response:
-                resp_model = getattr(response, "model", model)
-                span.set_attribute("gen_ai.response.model", resp_model)
+def _read_response(response: Any) -> Reply:
+    usage = getattr(response, "usage", None)
+    return Reply(
+        model=getattr(response, "model", None),
+        stop=_finish(getattr(response, "status", None)),
+        input_tokens=getattr(usage, "input_tokens", None),
+        output_tokens=getattr(usage, "output_tokens", None),
+        tool_calls=[
+            (item.name, item.arguments)
+            for item in getattr(response, "output", None) or []
+            if getattr(item, "type", "") == "function_call"
+        ],
+    )
 
-                choices = getattr(response, "choices", [])
-                if choices:
-                    finish_reason = getattr(choices[0], "finish_reason", "")
-                    span.set_attribute("gen_ai.response.finish_reason", finish_reason or "")
 
-                usage = getattr(response, "usage", None)
-                if usage:
-                    input_tokens = getattr(usage, "prompt_tokens", 0)
-                    output_tokens = getattr(usage, "completion_tokens", 0)
-                    span.set_attribute("gen_ai.usage.input_tokens", input_tokens)
-                    span.set_attribute("gen_ai.usage.output_tokens", output_tokens)
-                    span.set_attribute("gen_ai.usage.total_tokens", input_tokens + output_tokens)
+class _ResponseReader:
+    """Reads a streamed response, whose last event holds all of it."""
 
-                message = getattr(choices[0], "message", None) if choices else None
-                for call in getattr(message, "tool_calls", None) or []:
-                    function = getattr(call, "function", None)
-                    if function:
-                        record_tool_call(function.name, function.arguments)
+    def __init__(self) -> None:
+        self.reply = Reply()
 
-            return response
-
-        except Exception as e:
-            span.set_attribute("error.type", type(e).__name__)
-            span.set_attribute("error.message", str(e)[:500])
-            from opentelemetry.trace import StatusCode
-            span.set_status(StatusCode.ERROR, str(e)[:200])
-            raise
+    def add(self, event: Any) -> None:
+        if event.type in ("response.completed", "response.incomplete", "response.failed"):
+            self.reply = _read_response(event.response)

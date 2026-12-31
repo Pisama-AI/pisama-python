@@ -84,6 +84,18 @@ print("program finished")
 """
 
 
+ASYNC = """
+import anthropic, asyncio
+async def main():
+    client = anthropic.AsyncAnthropic(api_key="not-a-key", base_url={url!r}, max_retries=0)
+    for _ in range(8):
+        await client.messages.create(
+            model={model!r}, max_tokens=5, messages=[{{"role": "user", "content": "go"}}])
+asyncio.run(main())
+print("program finished")
+"""
+
+
 def _watch(tmp_path: Path, source: str, *flags: str, python: tuple[str, ...] = (), **env: str):
     program = tmp_path / "program.py"
     program.write_text(source)
@@ -100,7 +112,9 @@ def _watch(tmp_path: Path, source: str, *flags: str, python: tuple[str, ...] = (
     return result, " ".join(result.stdout.split())
 
 
-@pytest.mark.parametrize("source", [ANTHROPIC, OPENAI], ids=["anthropic", "openai"])
+@pytest.mark.parametrize(
+    "source", [ANTHROPIC, OPENAI, ASYNC], ids=["anthropic", "openai", "async"]
+)
 def test_watch_finds_a_loop(tmp_path, model_url, source) -> None:
     result, output = _watch(tmp_path, source.format(url=model_url, model="loops"))
     assert "program finished" in output
@@ -108,7 +122,9 @@ def test_watch_finds_a_loop(tmp_path, model_url, source) -> None:
     assert result.returncode == 1
 
 
-@pytest.mark.parametrize("source", [ANTHROPIC, OPENAI], ids=["anthropic", "openai"])
+@pytest.mark.parametrize(
+    "source", [ANTHROPIC, OPENAI, ASYNC], ids=["anthropic", "openai", "async"]
+)
 def test_watch_passes_a_healthy_run(tmp_path, model_url, source) -> None:
     result, output = _watch(tmp_path, source.format(url=model_url, model="works"))
     assert "No issues detected in 16 recorded calls" in output, result.stderr
