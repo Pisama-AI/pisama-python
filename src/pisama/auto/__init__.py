@@ -39,7 +39,9 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
+
+from pisama._safe import quietly
 
 logger = logging.getLogger("pisama.auto")
 
@@ -56,7 +58,8 @@ def init(
     """Initialize Pisama auto-instrumentation.
 
     Sets up OTEL tracing and patches supported LLM libraries to automatically
-    emit traces that Pisama can analyze.
+    emit traces that Pisama can analyze. If that is not possible, the log says so
+    and the program goes on without it.
 
     Args:
         api_key: Pisama API key (ps_...). Also reads PISAMA_API_KEY env var.
@@ -65,6 +68,12 @@ def init(
         service_name: Service name for OTEL resource.
         auto_patch: If True, automatically patch all detected libraries.
     """
+    quietly(_init, api_key, endpoint, service_name, auto_patch)
+
+
+def _init(
+    api_key: Optional[str], endpoint: Optional[str], service_name: str, auto_patch: bool
+) -> None:
     global _initialized
     if _initialized:
         logger.debug("Pisama auto-instrumentation already initialized")
@@ -112,15 +121,44 @@ def is_initialized() -> bool:
 class Run:
     """One run of an agent, as ``run()`` gives it."""
 
-    def __init__(self, span: Any) -> None:
-        self._span = span
+    def __init__(self) -> None:
+        self._span: Any = None  # None if it can't be recorded
 
     def stopped(self, reason: str) -> None:
         """Say that the run ended before it was done, such as at a step limit."""
+        if self._span is not None:
+            quietly(self._failed, reason)
+
+    def _failed(self, reason: str) -> None:
         from opentelemetry.trace import StatusCode
 
-        self._span.set_attribute("error.message", reason[:500])
-        self._span.set_status(StatusCode.ERROR, reason[:200])
+        self._span.set_attribute("error.message", str(reason)[:500])
+        self._span.set_status(StatusCode.ERROR, str(reason)[:200])
+
+    def _begin(self, agent_name: str) -> Callable[[], None]:
+        from opentelemetry import context, trace
+
+        from pisama.auto._tracer import get_tracer
+
+        self._span = get_tracer().start_span(
+            f"invoke_agent {agent_name}",
+            attributes={
+                "gen_ai.operation.name": "invoke_agent",
+                "gen_ai.agent.name": agent_name,
+            },
+        )
+        token = context.attach(trace.set_span_in_context(self._span))
+        return lambda: context.detach(token)
+
+    def _ended_by(self, error: BaseException) -> None:
+        # Leaving a generator early and sys.exit() are ways to end well
+        if isinstance(error, GeneratorExit):
+            return
+        if isinstance(error, SystemExit) and error.code in (None, 0):
+            return
+        kind = type(error).__name__
+        self._span.set_attribute("error.type", kind)
+        self._failed(f"{kind}: {error}" if str(error) else kind)
 
 
 @contextmanager
@@ -131,25 +169,16 @@ def run(agent_name: str) -> Iterator[Run]:
     recorded as the reason why the run ended, a timeout or a cancelled task
     included, and goes on to the program as before.
     """
-    from pisama.auto._tracer import get_tracer
-
-    with get_tracer().start_as_current_span(
-        f"invoke_agent {agent_name}",
-        attributes={
-            "gen_ai.operation.name": "invoke_agent",
-            "gen_ai.agent.name": agent_name,
-        },
-        record_exception=False,
-        set_status_on_exception=False,
-    ) as span:
-        this = Run(span)
-        try:
-            yield this
-        except BaseException as error:
-            # Leaving a generator early and sys.exit() are ways to end well
-            left = isinstance(error, GeneratorExit)
-            if not left and not (isinstance(error, SystemExit) and error.code in (None, 0)):
-                kind = type(error).__name__
-                span.set_attribute("error.type", kind)
-                this.stopped(f"{kind}: {error}" if str(error) else kind)
-            raise
+    this = Run()
+    leave = quietly(this._begin, agent_name)
+    try:
+        yield this
+    except BaseException as error:
+        if this._span is not None:
+            quietly(this._ended_by, error)
+        raise
+    finally:
+        if leave:
+            quietly(leave)
+        if this._span is not None:
+            quietly(this._span.end)

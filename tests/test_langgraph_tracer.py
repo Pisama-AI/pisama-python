@@ -75,21 +75,21 @@ def test_a_graph_that_ends_well() -> None:
     result = _graph().invoke(ASK, {"callbacks": [tracer]})
     assert [m.content for m in result["messages"]] == ["Find it.", "I looked.", "nothing found"]
 
+    assert tracer.flush() == "result 1"  # sent when the run ended, and not once more
     (run,) = uploads.sent
     assert set(run) == {"LangGraph", "think", "use", "lookup"}
     assert {_status(span) for span in run.values()} == {("OK", "")}
     assert run["use"]["parentSpanId"] == run["LangGraph"]["spanId"]
     assert run["lookup"]["parentSpanId"] == run["use"]["spanId"]
     assert "parentSpanId" not in run["LangGraph"]
-    assert tracer.flush() == "result 1"  # sent when the run ended, and not once more
 
 
 def test_a_graph_that_reaches_its_limit() -> None:
     uploads = Uploads()
+    tracer = LangGraphTracer(uploads)
     with pytest.raises(GraphRecursionError):
-        _graph(again=True).invoke(
-            ASK, {"callbacks": [LangGraphTracer(uploads)], "recursion_limit": 4}
-        )
+        _graph(again=True).invoke(ASK, {"callbacks": [tracer], "recursion_limit": 4})
+    tracer.flush()
     (run,) = uploads.sent
     code, said = _status(run["LangGraph"])
     assert code == "ERROR"
@@ -99,8 +99,10 @@ def test_a_graph_that_reaches_its_limit() -> None:
 
 def test_a_graph_that_crashes_in_a_tool() -> None:
     uploads = Uploads()
+    tracer = LangGraphTracer(uploads)
     with pytest.raises(KeyError):
-        _graph(item="broken").invoke(ASK, {"callbacks": [LangGraphTracer(uploads)]})
+        _graph(item="broken").invoke(ASK, {"callbacks": [tracer]})
+    tracer.flush()
     (run,) = uploads.sent
     for step in ("LangGraph", "use", "lookup"):
         assert _status(run[step]) == ("ERROR", "KeyError: 'no such item'")
@@ -109,9 +111,11 @@ def test_a_graph_that_crashes_in_a_tool() -> None:
 
 async def test_a_graph_that_runs_out_of_time() -> None:
     uploads = Uploads()
+    tracer = LangGraphTracer(uploads)
     graph = _graph(pause=True)
     with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(graph.ainvoke(ASK, {"callbacks": [LangGraphTracer(uploads)]}), 0.3)
+        await asyncio.wait_for(graph.ainvoke(ASK, {"callbacks": [tracer]}), 0.3)
+    tracer.flush()
     (run,) = uploads.sent
     assert _status(run["LangGraph"]) == ("ERROR", "CancelledError")
 

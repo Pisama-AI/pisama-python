@@ -16,11 +16,16 @@ the backend recognizes it (see pisama._otel for why that tag is required).
 from __future__ import annotations
 
 import json
+import logging
+import threading
 import time
+import weakref
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from pisama._otel import attr, make_span, new_trace_id, wrap_payload
+from pisama._safe import at_exit, deadline, quietly, safe
 
 try:
     from langchain_core.callbacks import BaseCallbackHandler
@@ -29,6 +34,11 @@ try:
 except ImportError:
     BaseCallbackHandler = object  # type: ignore[assignment,misc]
     _LANGCHAIN = False
+
+logger = logging.getLogger("pisama")
+
+# Runs that wait to be sent. A server that doesn't answer must not fill the memory.
+_MOST_WAITING = 100
 
 
 def _plain(value: Any) -> Any:
@@ -40,7 +50,8 @@ def _as_text(value: Any) -> str:
         return ""
     if isinstance(value, str):
         return value
-    return json.dumps(value, default=_plain)
+    text = quietly(json.dumps, value, default=_plain)
+    return "" if text is None else text
 
 
 def _error_text(error: BaseException) -> str:
@@ -121,6 +132,9 @@ class _Step:
     start_ns: int = field(default_factory=time.time_ns)
 
 
+_tracers: weakref.WeakSet[LangGraphTracer] = weakref.WeakSet()
+
+
 class LangGraphTracer(BaseCallbackHandler):
     """langchain ``BaseCallbackHandler`` that ingests a LangGraph run to Pisama.
 
@@ -134,8 +148,10 @@ class LangGraphTracer(BaseCallbackHandler):
         result = tracer.flush()   # the detections of the run
 
     The handler records the graph, its nodes, model calls and tools, each with the error
-    that ended it. A run is ingested when it ends, well or not. With
+    that ended it. When a run ends, well or not, it is sent in the background. With
     ``auto_flush=False`` it waits for ``flush()``.
+
+    Nothing that goes wrong here reaches the graph: the log says what could not be sent.
     """
 
     def __init__(self, client: Any, *, auto_flush: bool = True):
@@ -149,11 +165,15 @@ class LangGraphTracer(BaseCallbackHandler):
         self._auto_flush = auto_flush
         self._open: dict[str, _Step] = {}
         self._spans: dict[str, list[dict]] = {}  # of the runs that go on, by their first step
-        self._ended: list[list[dict]] = []
-        self.last_result: Any = None
+        self._ended: deque[list[dict]] = deque(maxlen=_MOST_WAITING)
+        self._sending = threading.Lock()
+        self._sender: Optional[threading.Thread] = None
+        self.last_result: Any = None  # of the run that was sent last, None if that failed
+        _tracers.add(self)
 
     # --- langchain callback surface ---
 
+    @safe
     def on_chain_start(self, serialized: Any, inputs: Any, **kwargs: Any) -> None:
         name = kwargs.get("name") or (serialized or {}).get("name") or "chain"
         node = (kwargs.get("metadata") or {}).get("langgraph_node")
@@ -161,35 +181,44 @@ class LangGraphTracer(BaseCallbackHandler):
         recorded = kwargs.get("parent_run_id") is None or name == node
         self._begin(name, inputs, kwargs, recorded=recorded)
 
+    @safe
     def on_chat_model_start(self, serialized: Any, messages: Any, **kwargs: Any) -> None:
         # One list of messages for each reply, and a graph asks for one reply at a time
         self._model(messages[0] if len(messages) == 1 else messages, kwargs)
 
+    @safe
     def on_llm_start(self, serialized: Any, prompts: Any, **kwargs: Any) -> None:
         self._model(prompts, kwargs)
 
+    @safe
     def on_tool_start(self, serialized: Any, input_str: str, **kwargs: Any) -> None:
         name = kwargs.get("name") or (serialized or {}).get("name") or "tool"
         given = kwargs.get("inputs") or input_str
         self._begin(name, given, kwargs, tool=name, operation="execute_tool")
 
+    @safe
     def on_chain_end(self, outputs: Any, **kwargs: Any) -> None:
         self._end(kwargs, outputs)
 
+    @safe
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:
         generations = getattr(response, "generations", None)
         reply = generations[0][0] if generations and generations[0] else response
         self._end(kwargs, getattr(reply, "message", None) or getattr(reply, "text", reply))
 
+    @safe
     def on_tool_end(self, output: Any, **kwargs: Any) -> None:
         self._end(kwargs, output)
 
+    @safe
     def on_chain_error(self, error: BaseException, **kwargs: Any) -> None:
         self._end(kwargs, error=error)
 
+    @safe
     def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
         self._end(kwargs, error=error)
 
+    @safe
     def on_tool_error(self, error: BaseException, **kwargs: Any) -> None:
         self._end(kwargs, error=error)
 
@@ -242,7 +271,7 @@ class LangGraphTracer(BaseCallbackHandler):
         if step.run == run_id:
             self._ended.append(self._spans.pop(run_id))
             if self._auto_flush:
-                self.flush()
+                self._send_soon()
 
     # --- ingest ---
 
@@ -250,11 +279,55 @@ class LangGraphTracer(BaseCallbackHandler):
         """The runs that have ended and were not ingested yet."""
         return _payload([span for run in self._ended for span in run])
 
-    def flush(self, *, wait: bool = True) -> Any:
-        """Ingest the runs that have ended. Returns the PlatformResult of the last one."""
-        while self._ended:
-            self.last_result = self._client.ingest(_payload(self._ended.pop(0)), wait=wait)
+    def flush(self, *, wait: bool = True, timeout: float = 30.0) -> Any:
+        """Send the runs that have ended. Returns the PlatformResult of the last one.
+
+        With ``wait`` that has the detections. Waits for ``timeout`` seconds at most, and
+        returns None if the last run could not be sent.
+        """
+        left = deadline(timeout)
+        sender = quietly(self._send_soon)
+        if sender is None:
+            return None
+        sender.join(left())
+        if sender.is_alive():
+            logger.warning("Pisama did not answer within %s seconds.", timeout)
+            return None
+        if wait and self.last_result is not None and hasattr(self._client, "wait"):
+            asker = threading.Thread(target=quietly, args=(self._ask, left()), daemon=True)
+            asker.start()
+            asker.join(left())
         return self.last_result
+
+    def _ask(self, seconds: float) -> None:
+        self._client.wait(self.last_result, poll_timeout=seconds)
+
+    def _send_soon(self) -> threading.Thread:
+        """Send in a thread, so that the program doesn't wait for the server."""
+        with self._sending:
+            if self._sender is None or not self._sender.is_alive():
+                self._sender = threading.Thread(target=self._send, name="pisama", daemon=True)
+                self._sender.start()
+            return self._sender
+
+    def _send(self) -> None:
+        while True:
+            with self._sending:
+                if not self._ended:
+                    self._sender = None  # a run that ends from now on gets a new thread
+                    return
+                spans = self._ended.popleft()
+            self.last_result = quietly(self._client.ingest, _payload(spans), wait=False)
+
+
+def _send_rest() -> None:
+    """When the program ends: wait for the runs that are being sent."""
+    for tracer in list(_tracers):
+        if tracer._sender is not None:
+            tracer._sender.join()
+
+
+at_exit(_send_rest)
 
 
 def _payload(spans: list[dict]) -> dict:

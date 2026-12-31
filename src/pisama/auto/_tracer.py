@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Optional
@@ -19,6 +21,7 @@ from opentelemetry.sdk.trace.export import (
 )
 from opentelemetry.trace import SpanKind, format_span_id, format_trace_id
 
+from pisama._safe import at_exit, quietly
 from pisama.auto import __version__
 
 logger = logging.getLogger("pisama.auto")
@@ -217,7 +220,9 @@ def setup_tracer(
         "pisama.sdk.version": __version__,
     })
 
-    provider = TracerProvider(resource=resource)
+    # Pisama ends it itself, so that a server that doesn't answer can't hold up the program
+    provider = TracerProvider(resource=resource, shutdown_on_exit=False)
+    at_exit(provider.shutdown)
 
     if api_key:
         if endpoint.rstrip("/").endswith(_PLATFORM_INGEST_SUFFIX):
@@ -264,24 +269,48 @@ def setup_tracer(
 class _LocalCollectorExporter(SpanExporter):
     """Sends spans as OTLP JSON to the collector that `pisama watch` runs."""
 
+    # How long the program waits, in seconds and for all calls together, to see its calls
+    # arrive. That way they are not lost if it is killed or if it is a process that
+    # multiprocessing ends. After that they are sent while the program goes on.
+    _patience: float = 0.5
+
     def __init__(self, endpoint: str) -> None:
         self._endpoint = endpoint
         # The collector is on this machine, so never go through a proxy.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._sending: list[threading.Thread] = []
 
     def export(self, spans) -> SpanExportResult:
+        body = json.dumps(_encode_resource_spans(spans)).encode("utf-8")
+        sender = threading.Thread(target=quietly, args=(self._send, body), daemon=True)
+        sender.start()
+        began = time.monotonic()
+        sender.join(self._patience)
+        waited = time.monotonic() - began
+        if waited > 0.05:  # a few milliseconds are normal
+            self._patience -= waited
+        if self._patience < 0.05:
+            self._patience = 0
+        self._sending = [thread for thread in [*self._sending, sender] if thread.is_alive()]
+        return SpanExportResult.SUCCESS
+
+    def _send(self, body: bytes) -> None:
         request = urllib.request.Request(
             self._endpoint,
-            data=json.dumps(_encode_resource_spans(spans)).encode("utf-8"),
+            data=body,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
             with self._opener.open(request, timeout=5):
-                return SpanExportResult.SUCCESS
+                pass
         except OSError as exc:
             logger.warning(f"Pisama Watch could not record a call: {exc}")
-            return SpanExportResult.FAILURE
+
+    def finish(self) -> None:
+        """Wait for what is still being sent."""
+        for sender in self._sending:
+            sender.join()
 
 
 def setup_watch_tracer(endpoint: str) -> None:
@@ -290,7 +319,9 @@ def setup_watch_tracer(endpoint: str) -> None:
 
     provider = TracerProvider(resource=Resource.create({"service.name": "pisama-watch"}))
     # Each span is sent at once, so a program that crashes keeps what it did.
-    provider.add_span_processor(SimpleSpanProcessor(_LocalCollectorExporter(endpoint)))
+    exporter = _LocalCollectorExporter(endpoint)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    at_exit(exporter.finish)
     _tracer = provider.get_tracer("pisama_auto", __version__)
     _record_tool_calls = True
 

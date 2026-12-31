@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -82,6 +83,8 @@ class DetectionBridge:
             block_threshold=self.config.block_threshold,
             parallel=True,
         )
+
+        self._late: Optional[threading.Thread] = None  # a check that took too long
 
         # Optional telemetry (opt-in only)
         self._posthog = None
@@ -207,6 +210,44 @@ class DetectionBridge:
             hook_input = {**hook_input, "tool_input": chaos_result.modified_input}
         return hook_input, None
 
+    async def _detect(self, span: Any, context: Any) -> RealtimeResult:
+        """Run the detectors, or raise TimeoutError when they take longer than they may.
+
+        They compute without a pause, for seconds if a tool writes a large file. So they get
+        a thread of their own, which the program doesn't wait for after the time is up.
+        """
+        if self._late is not None and self._late.is_alive():
+            raise asyncio.TimeoutError  # one at a time, or they would pile up
+        loop = asyncio.get_running_loop()
+        done: asyncio.Future[RealtimeResult] = loop.create_future()
+
+        def answer(result: Optional[RealtimeResult], error: Optional[BaseException]) -> None:
+            if done.done():
+                return
+            if error is not None:
+                done.set_exception(error)
+            elif result is not None:
+                done.set_result(result)
+
+        def work() -> None:
+            result, error = None, None
+            try:
+                result = asyncio.run(self.orchestrator.analyze_realtime(span, context))
+            except BaseException as exc:
+                error = exc
+            try:
+                loop.call_soon_threadsafe(answer, result, error)
+            except RuntimeError:
+                pass  # the program has ended meanwhile
+
+        thread = threading.Thread(target=work, name="pisama-check", daemon=True)
+        thread.start()
+        try:
+            return await asyncio.wait_for(done, self.config.detection_timeout_ms / 1000)
+        except asyncio.TimeoutError:
+            self._late = thread
+            raise
+
     async def _run_pre_detection(
         self,
         span: Any,
@@ -216,10 +257,7 @@ class DetectionBridge:
         start_time: float,
     ) -> RealtimeResult | BridgeResult:
         try:
-            return await asyncio.wait_for(
-                self.orchestrator.analyze_realtime(span, context),
-                timeout=self.config.detection_timeout_ms / 1000,
-            )
+            return await self._detect(span, context)
         except asyncio.TimeoutError:
             logger.warning(
                 f"Detection timeout for tool {tool_name} "
@@ -337,10 +375,7 @@ class DetectionBridge:
 
         # Run detection (with timeout)
         try:
-            result = await asyncio.wait_for(
-                self.orchestrator.analyze_realtime(span, context),
-                timeout=self.config.detection_timeout_ms / 1000,
-            )
+            result = await self._detect(span, context)
         except asyncio.TimeoutError:
             return BridgeResult(
                 timed_out=True,

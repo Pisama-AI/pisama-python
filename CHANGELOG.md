@@ -4,6 +4,8 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-31
+
 ### Added
 
 - `pisama.auto.run("agent name")` records a whole run as one trace: the recorded model
@@ -16,8 +18,28 @@ All notable changes to the `pisama` meta-package are documented here. The packag
   The SDK reports a failed tool only there, so until now it was not seen.
 - `build_trace_from_langgraph_events()` marks an event with an `error` as failed.
 
+- `Client.wait(result)` asks the server for the detections of a run that was sent before.
+
+### Changed
+
+- `LangGraphTracer` sends a run in the background, so the graph no longer waits for the
+  server. Before you read `last_result`, call `flush()`. It waits for 30 seconds at most
+  and returns None if the last run could not be sent.
+- `pisama.auto.init()` no longer raises when it can't start recording, for example when the
+  `auto` extra is not installed. It logs a warning, and the program runs without recording.
+- When a program ends, it waits for 3 seconds at most for what is still being sent. With a
+  server that did not answer it waited for 30 seconds or more.
+
 ### Fixed
 
+- The Claude Agent SDK hooks keep to their limit of 80 ms. They checked tool inputs of any
+  size to the end, about 5 seconds for 1 MB, and the program stood still meanwhile. A check
+  that takes too long now ends without a finding and the call goes on.
+- No failure inside Pisama reaches the program that it records: not at the start, during a
+  step, at the end or while sending. Tests make every function that a recorder uses fail
+  once, and the server refuse, hang or answer nonsense.
+- A program under `pisama watch` no longer waits 5 seconds for each call when the local
+  collector does not answer.
 - `LangGraphTracer` no longer breaks the graph it records. With current LangChain versions
   every run ended in an `AttributeError`. It now records the graph, its nodes, model calls
   and tools, and sends the run also when it fails, times out or reaches its step limit.
