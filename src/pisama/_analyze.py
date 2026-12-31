@@ -26,20 +26,17 @@ class UnknownDetectorError(ValueError):
 
 
 def available_detectors() -> list[str]:
-    """Sorted names of all registered built-in detectors."""
-    # Import triggers detector auto-registration on first use
-    from pisama_core.detection.detectors import __all__ as _detectors_loaded  # noqa: F401
-    from pisama_core.detection.registry import registry as global_registry
+    """Sorted names of all registered detectors."""
+    from pisama._addons import detector_registry
 
-    return sorted(d.name for d in global_registry.get_all())
+    return sorted(d.name for d in detector_registry().get_all())
 
 
 def default_detectors() -> list[str]:
     """Sorted names of the detectors that run when none are picked by name."""
-    from pisama_core.detection.detectors import __all__ as _detectors_loaded  # noqa: F401
-    from pisama_core.detection.registry import registry as global_registry
+    from pisama._addons import detector_registry
 
-    return sorted(d.name for d in global_registry.get_enabled())
+    return sorted(d.name for d in detector_registry().get_enabled())
 
 
 @dataclass
@@ -167,25 +164,23 @@ async def async_analyze(
 
     trace = load_trace(input_data)
 
-    # Import here to trigger detector auto-registration on first use
-    from pisama_core.detection.detectors import __all__ as _detectors_loaded  # noqa: F401
     from pisama_core.detection.orchestrator import DetectionOrchestrator
     from pisama_core.detection.registry import DetectorRegistry
-    from pisama_core.detection.registry import registry as global_registry
 
-    scoped_registry: Optional[DetectorRegistry] = None
+    # Import here to trigger detector auto-registration on first use
+    from pisama._addons import detector_registry
+
+    registry = detector_registry()
     if detectors is not None:
-        # Build a per-call registry so the shared global singleton is never
-        # mutated (the MCP server shares that module in-process).
-        available = {d.name: d for d in global_registry.get_all()}
+        available = {d.name: d for d in registry.get_all()}
         unknown = sorted(set(detectors) - set(available))
         if unknown:
             raise UnknownDetectorError(unknown, sorted(available))
-        scoped_registry = DetectorRegistry()
+        registry = DetectorRegistry()
         for name in detectors:
-            scoped_registry.register(available[name])
+            registry.register(available[name])
 
-    orchestrator = DetectionOrchestrator(registry=scoped_registry)
+    orchestrator = DetectionOrchestrator(registry=registry)
     analysis = await orchestrator.analyze(trace)
 
     issues = _convert_issues(analysis)

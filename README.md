@@ -303,6 +303,22 @@ Core detectors, gated per platform (n8n, LangGraph, Dify, OpenClaw and others). 
 | `routing` | Inputs misrouted to the wrong specialist agent |
 | `mcp_protocol` | MCP tool-communication failures |
 
+### Stronger checks as an add-on
+
+```bash
+pip install "pisama-detectors[semantic]"
+```
+
+With [`pisama-detectors`](https://github.com/Pisama-AI/pisama-detectors) 0.4.0 or
+later installed, `pisama` uses its checks for `injection`, `specification`,
+`workflow` and `persona_drift` in place of the built-in ones. There is nothing to
+configure, and `pisama detectors` shows where each check comes from. The live
+agent hooks keep the built-in checks.
+
+The add-on is source-available under the Business Source License 1.1, not MIT.
+`pisama` works the same without it. The `semantic` extra installs PyTorch and
+downloads a text model of about 90 MB on first use, all run on your machine.
+
 ### Opt-in detectors
 
 Ten detectors only run when you name them:

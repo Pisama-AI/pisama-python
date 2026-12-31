@@ -10,10 +10,10 @@ from pisama.output.terminal import display_detector_list
 @click.command("detectors")
 def detectors_cmd() -> None:
     """List all registered failure detectors."""
-    # Importing the detectors package triggers auto-registration
-    from pisama_core.detection.detectors import __all__ as _loaded  # noqa: F401
-    from pisama_core.detection.registry import registry
+    # Importing it triggers detector auto-registration
+    from pisama._addons import HINT, detector_registry, suppliers
 
+    registry = detector_registry()
     detectors = registry.get_all()
 
     if not detectors:
@@ -21,3 +21,8 @@ def detectors_cmd() -> None:
         return
 
     display_detector_list(detectors, enabled={d.name for d in registry.get_enabled()})
+    supplied = suppliers()
+    for package, names in supplied.items():
+        click.echo(f"From {package}: {', '.join(sorted(names))}")
+    if not supplied:
+        click.echo(HINT)
