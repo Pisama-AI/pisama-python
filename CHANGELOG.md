@@ -4,8 +4,11 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-31
+
 ### Changed
 
+- Requires `pisama-core` 1.13.0, which runs seven detectors by default instead of 22.
 - The README lists the seven detectors that run by default and the 25 that are opt-in
   from `pisama-core` 1.13.0. To keep one in your runs, name it: `--detectors loop,cost`.
 
