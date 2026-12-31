@@ -18,7 +18,9 @@ from typing import Any
 
 import pytest
 from click.testing import CliRunner
+from pisama_core import registry
 from pisama_core.traces import SpanKind, SpanStatus, Trace
+from pisama_core.traces.enums import Platform
 
 from pisama import analyze, async_analyze
 from pisama._analyze import available_detectors, default_detectors
@@ -175,7 +177,7 @@ def test_cli_analyze_emits_machine_readable_results_for_captured_trace(
     assert result.exit_code == 1, result.output
     payload = json.loads(result.output)
     assert payload["trace_id"]
-    assert payload["detectors_run"] >= 20
+    assert payload["detectors_run"] == len(registry.get_for_platform(Platform.GENERIC))
     assert any(issue["type"] == "loop" for issue in payload["issues"])
 
 
