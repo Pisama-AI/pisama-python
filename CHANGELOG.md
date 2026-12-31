@@ -4,8 +4,12 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-31
+
 ### Changed
 
+- Requires `pisama-core` 1.13.1. The injection check no longer hangs on long texts, and
+  waiting for a job that answers "processing" or "step 3 of 9" is no longer a loop.
 - The README counts 2,784 more public runs (BFCL multi-turn, 14 models). There the package
   flags 18 of 779 passed runs, 15 of them from one model that repeats lookups, and 102 of
   2,005 failed ones.
