@@ -4,6 +4,16 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-31
+
+### Changed
+
+- Requires `pisama-core` 1.13.1. The injection check no longer hangs on long texts, and
+  waiting for a job that answers "processing" or "step 3 of 9" is no longer a loop.
+- The README counts 2,784 more public runs (BFCL multi-turn, 14 models). There the package
+  flags 18 of 779 passed runs, 15 of them from one model that repeats lookups, and 102 of
+  2,005 failed ones.
+
 ## [0.9.1] - 2026-12-31
 
 ### Changed
@@ -56,8 +66,10 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [0.8.0] - 2026-12-30
 
-Healthy runs are no longer flagged. On 40 stored real agent runs, 0.7.0 reported
-a finding for every one of them. 0.8.0 reports none.
+Far fewer false findings. 0.7.0 reported a finding for each of 40 recorded agent
+runs. 0.8.0 reports none. The 40 are not all good runs: one failed to start its model,
+and Claude's reading of the other 39 final answers found a mistake in 23. The default
+detectors do not look for wrong answers, so they miss those.
 
 ### Changed
 
