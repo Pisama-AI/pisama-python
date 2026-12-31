@@ -211,3 +211,12 @@ def test_watch_keeps_the_programs_exit_code_and_sitecustomize(tmp_path) -> None:
     )
     assert "kept" in output
     assert result.returncode == 3
+
+
+def test_watch_says_that_the_program_failed(tmp_path, model_url) -> None:
+    crash = ANTHROPIC.format(url=model_url, model="works") + "raise KeyError('item')\n"
+    _, output = _watch(tmp_path, crash)
+    assert "The program ended with exit code 1." in output
+    killed = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+    _, output = _watch(tmp_path, killed)
+    assert "The program was stopped by SIGTERM." in output

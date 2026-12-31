@@ -20,13 +20,26 @@ Usage:
     client = anthropic.Anthropic()
     response = client.messages.create(...)  # <-- automatically traced
 
+Each call is a trace of its own, and Pisama can't see why a loop around them
+stopped. Put the run in ``run()``, and its calls are one trace that says how it
+ended:
+
+    with pisama.auto.run("order-agent") as run:
+        for _ in range(10):
+            ...
+        else:
+            run.stopped("step limit of 10 reached")
+
 Nothing here is imported by ``import pisama`` or by ``import pisama.auto``
 alone -- ``opentelemetry`` and ``wrapt`` (the ``pisama[auto]`` extra) are
 only imported inside ``init()``, once a caller actually opts in.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Optional
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
 
 logger = logging.getLogger("pisama.auto")
 
@@ -94,3 +107,49 @@ def init(
 def is_initialized() -> bool:
     """Check if Pisama auto-instrumentation is initialized."""
     return _initialized
+
+
+class Run:
+    """One run of an agent, as ``run()`` gives it."""
+
+    def __init__(self, span: Any) -> None:
+        self._span = span
+
+    def stopped(self, reason: str) -> None:
+        """Say that the run ended before it was done, such as at a step limit."""
+        from opentelemetry.trace import StatusCode
+
+        self._span.set_attribute("error.message", reason[:500])
+        self._span.set_status(StatusCode.ERROR, reason[:200])
+
+
+@contextmanager
+def run(agent_name: str) -> Iterator[Run]:
+    """Record a whole run of an agent, so that Pisama can tell how it ended.
+
+    The calls made inside belong to it. An exception that leaves the block is
+    recorded as the reason why the run ended, a timeout or a cancelled task
+    included, and goes on to the program as before.
+    """
+    from pisama.auto._tracer import get_tracer
+
+    with get_tracer().start_as_current_span(
+        f"invoke_agent {agent_name}",
+        attributes={
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": agent_name,
+        },
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        this = Run(span)
+        try:
+            yield this
+        except BaseException as error:
+            # Leaving a generator early and sys.exit() are ways to end well
+            left = isinstance(error, GeneratorExit)
+            if not left and not (isinstance(error, SystemExit) and error.code in (None, 0)):
+                kind = type(error).__name__
+                span.set_attribute("error.type", kind)
+                this.stopped(f"{kind}: {error}" if str(error) else kind)
+            raise

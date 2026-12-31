@@ -299,11 +299,18 @@ class OpenHandsEventStreamAdapter:
         available.
         """
         steps: list[Dict[str, Any]] = []
+        run_error: Optional[str] = None
 
         # Iterate events, pairing each action with the next observation.
         i = 0
         step_id = 1
-        events = self._events
+        events = []
+        for event in self._events:
+            state = _agent_state(event)
+            if state is None:
+                events.append(event)
+            else:
+                run_error = state[1] if state[0] == "error" else None
         while i < len(events):
             ev = events[i]
             if ev.kind == "action":
@@ -342,7 +349,7 @@ class OpenHandsEventStreamAdapter:
         if not steps:
             return {"schema_version": "ATIF-v1.7", "steps": []}
 
-        return {
+        trajectory: Dict[str, Any] = {
             "schema_version": "ATIF-v1.7",
             "agent": {
                 "name": self.agent_name,
@@ -350,11 +357,29 @@ class OpenHandsEventStreamAdapter:
             },
             "steps": steps,
         }
+        if run_error is not None:
+            # ATIF has no field for how a run ended. Pisama reads this one.
+            trajectory["extra"] = {"error": run_error}
+        return trajectory
 
 
 # ---------------------------------------------------------------------------
 # Module-level conversion helpers
 # ---------------------------------------------------------------------------
+
+
+def _agent_state(event: _Event) -> Optional[tuple[str, str]]:
+    """The state an ``AgentStateChangedObservation`` reports, and why, None for other events.
+
+    OpenHands says there that a run stopped at its step limit or budget, or on an error.
+    """
+    payload = event.payload
+    if event.kind != "observation" or payload.get("observation") != "agent_state_changed":
+        return None
+    extras = payload.get("extras") or {}
+    said = extras if isinstance(extras, dict) else {}
+    reason = said.get("reason") or payload.get("content") or "The agent stopped on an error"
+    return str(said.get("agent_state") or ""), str(reason)[:4000]
 
 
 def _find_session_trajectory(session_dir: Path) -> Optional[Path]:

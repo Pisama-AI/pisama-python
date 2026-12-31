@@ -138,7 +138,7 @@ def watch(command: tuple[str, ...], min_severity: int) -> None:
                 )
 
     # Show summary
-    display.show_summary(detection_failed=detection_failed)
+    display.show_summary(detection_failed=detection_failed, exit_code=proc.returncode)
 
     # Exit with code from subprocess (or 1 if critical issues)
     exit_code = proc.returncode if proc.returncode else 0

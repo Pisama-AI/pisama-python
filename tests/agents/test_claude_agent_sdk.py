@@ -18,6 +18,7 @@ import pytest
 from pisama.agents import (
     configure_bridge,
     create_check_tool,
+    get_bridge,
     post_tool_use_hook,
     pre_tool_use_hook,
 )
@@ -189,3 +190,19 @@ async def test_check_tool_runs_in_the_sdk(run_agent) -> None:
     seen = await run_agent([call], mcp_servers={"pisama": server}, allowed_tools=[name], hooks=None)
 
     assert "detectors_run" in seen
+
+
+async def test_a_failed_tool_is_seen_as_failed(run_agent) -> None:
+    configure_bridge(timeout_ms=5000)
+    hooks = {
+        "PostToolUse": [sdk.HookMatcher(hooks=[post_tool_use_hook])],
+        "PostToolUseFailure": [sdk.HookMatcher(hooks=[post_tool_use_hook])],
+    }
+
+    await run_agent([_bash("echo fine"), _bash("echo broken >&2; exit 3")], hooks=hooks)
+
+    *_, session = get_bridge().sessions._sessions.values()
+    broken, fine = session.recent_spans  # newest first
+    assert fine.status.value == "ok"
+    assert broken.status.value == "error"
+    assert "broken" in broken.error_message

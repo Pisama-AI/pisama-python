@@ -87,6 +87,8 @@ dev = [
     "anthropic>=0.40",
     # Test-only: tests/agents/test_claude_agent_sdk.py runs the hooks in the real SDK.
     "claude-agent-sdk>=0.2",
+    # Test-only: tests/test_langgraph_tracer.py records real graphs.
+    "langgraph>=0.2.0",
     "openai>=1.50",
 ]
 

@@ -86,9 +86,13 @@ class _ChatReader:
 
 def _read_response(response: Any) -> Reply:
     usage = getattr(response, "usage", None)
+    # "incomplete" and "failed" come without an exception, and the cause is in a field of its own
+    cut_off = getattr(getattr(response, "incomplete_details", None), "reason", None)
+    error = getattr(response, "error", None)
     return Reply(
         model=getattr(response, "model", None),
-        stop=_finish(getattr(response, "status", None)),
+        stop=_finish(cut_off or getattr(response, "status", None)),
+        error=f"{error.code}: {error.message}" if error else None,
         input_tokens=getattr(usage, "input_tokens", None),
         output_tokens=getattr(usage, "output_tokens", None),
         tool_calls=[
