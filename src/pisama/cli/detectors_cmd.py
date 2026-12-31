@@ -20,4 +20,4 @@ def detectors_cmd() -> None:
         click.echo("No detectors registered.")
         return
 
-    display_detector_list(detectors)
+    display_detector_list(detectors, enabled={d.name for d in registry.get_enabled()})
