@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Literal, Optional
 
+from pisama._safe import safe
+
 from .atif import (
     DEFAULT_API_URL,
     DEFAULT_TIMEOUT_SECONDS,
@@ -176,6 +178,7 @@ class OpenHandsEventStreamAdapter:
     # Event handlers — wire these into OpenHands EventStream subscribers
     # ---------------------------------------------------------------------
 
+    @safe
     def on_action(self, action: Dict[str, Any]) -> Optional[StreamingDetection]:
         """Record an OpenHands ``Action`` event.
 
@@ -219,6 +222,7 @@ class OpenHandsEventStreamAdapter:
                 pass
         return detection
 
+    @safe
     def on_observation(self, observation: Dict[str, Any]) -> None:
         """Record an OpenHands ``Observation`` event.
 
@@ -253,6 +257,11 @@ class OpenHandsEventStreamAdapter:
 
         Buffered events are preserved across calls so the adapter can
         be re-analyzed multiple times.
+
+        This asks the server and waits for its answer, up to ``timeout_seconds``. It
+        raises, as ``analyze_atif`` does, if there is none: a result without findings
+        would look like a clean run. Call it when your program can wait and handle that.
+        ``on_action`` and ``on_observation`` never raise.
         """
         if session_dir is not None:
             path = Path(session_dir)

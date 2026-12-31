@@ -5,6 +5,7 @@ import logging
 import os
 from typing import Any, Optional
 
+from ..._safe import quietly
 from ..bridge import DetectionBridge, get_bridge
 from ..heal import HealingResult, heal_now
 from ..types import BridgeResult, HookContext, HookInput
@@ -110,10 +111,8 @@ async def pre_tool_use_hook(
         logger.debug("PreToolUse called without tool_use_id, skipping")
         return {}
 
-    bridge = get_bridge()
-
     try:
-        result = await bridge.analyze_pre_tool(input_data, tool_use_id)
+        result = await get_bridge().analyze_pre_tool(input_data, tool_use_id)
 
         if result.timed_out:
             logger.warning(
@@ -195,7 +194,7 @@ class PreToolUseHook:
             matcher: Optional tool and input matcher. Unmatched calls pass
                 through without running detection.
         """
-        self.bridge = bridge or get_bridge()
+        self.bridge = bridge or quietly(get_bridge)
         self.fail_open = fail_open
         self.auto_heal = (
             auto_heal if auto_heal is not None else _auto_heal_enabled_from_env()
@@ -220,14 +219,13 @@ class PreToolUseHook:
         """
         if not tool_use_id:
             return {}
-        if self.matcher and not self.matcher.matches(
-            input_data.get("tool_name", ""),
-            input_data.get("tool_input"),
-        ):
-            return {}
-
         try:
-            result = await self.bridge.analyze_pre_tool(input_data, tool_use_id)
+            if self.matcher and not self.matcher.matches(
+                input_data.get("tool_name", ""),
+                input_data.get("tool_input"),
+            ):
+                return {}
+            result = await (self.bridge or get_bridge()).analyze_pre_tool(input_data, tool_use_id)
             output = result.to_hook_output()
             if not result.should_block or not self.auto_heal:
                 return output

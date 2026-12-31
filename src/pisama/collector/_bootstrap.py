@@ -11,9 +11,12 @@ def start(endpoint: str) -> None:
     """
     import wrapt
 
+    from pisama._safe import quietly
     from pisama.auto._tracer import setup_watch_tracer
     from pisama.auto.patches import _PATCHABLE, patch
 
     setup_watch_tracer(endpoint)
     for library in _PATCHABLE:
-        wrapt.register_post_import_hook(lambda module: patch(module.__name__), library)
+        wrapt.register_post_import_hook(
+            lambda module: quietly(patch, module.__name__), library
+        )

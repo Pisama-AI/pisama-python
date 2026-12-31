@@ -188,6 +188,12 @@ class Client:
         result = self.submit(trace)
         if not wait:
             return result
+        return self.wait(result, poll_timeout=poll_timeout, poll_interval=poll_interval)
+
+    def wait(
+        self, result: PlatformResult, *, poll_timeout: float = 30.0, poll_interval: float = 1.0
+    ) -> PlatformResult:
+        """Wait for the detections of a trace that ``submit()`` has sent."""
         deadline = time.monotonic() + poll_timeout
         while True:
             trace_row = self._find_trace(result.session_id)

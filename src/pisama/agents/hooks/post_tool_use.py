@@ -3,6 +3,7 @@
 import logging
 from typing import Any, Optional
 
+from ..._safe import quietly
 from ..bridge import DetectionBridge, get_bridge
 from ..types import HookContext, HookInput
 
@@ -57,10 +58,8 @@ async def post_tool_use_hook(
         logger.debug("PostToolUse called without tool_use_id, skipping")
         return {}
 
-    bridge = get_bridge()
-
     try:
-        result = await bridge.analyze_post_tool(input_data, tool_use_id)
+        result = await get_bridge().analyze_post_tool(input_data, tool_use_id)
 
         return _recovery_output(result.system_message, input_data)
 
@@ -97,7 +96,7 @@ class PostToolUseHook:
             bridge: Custom detection bridge (defaults to global)
             inject_recovery: If True, inject recovery messages on issues
         """
-        self.bridge = bridge or get_bridge()
+        self.bridge = bridge or quietly(get_bridge)
         self.inject_recovery = inject_recovery
 
     async def __call__(
@@ -120,7 +119,7 @@ class PostToolUseHook:
             return {}
 
         try:
-            result = await self.bridge.analyze_post_tool(input_data, tool_use_id)
+            result = await (self.bridge or get_bridge()).analyze_post_tool(input_data, tool_use_id)
 
             message = result.system_message if self.inject_recovery else None
             return _recovery_output(message, input_data)

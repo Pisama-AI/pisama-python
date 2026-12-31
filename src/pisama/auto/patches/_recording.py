@@ -8,16 +8,15 @@ recording reaches it.
 from __future__ import annotations
 
 import inspect
-import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import wrapt
-from opentelemetry import trace
+from opentelemetry import context, trace
 from opentelemetry.trace import StatusCode
 
-logger = logging.getLogger("pisama.auto")
+from pisama._safe import quietly
 
 
 @dataclass
@@ -42,13 +41,6 @@ class StreamReader(Protocol):
     def add(self, event: Any) -> None: ...
 
 
-def _quietly(action: Callable[[], None]) -> None:
-    try:
-        action()
-    except Exception as exc:
-        logger.debug(f"Pisama could not record part of a call: {exc}")
-
-
 class CallSpan:
     """The span of one call. It ends once, whatever happens to the call."""
 
@@ -60,7 +52,7 @@ class CallSpan:
         self.model = kwargs.get("model", "unknown")
         self.span = get_tracer().start_span(f"{name} {self.model}")
         self._ended = False
-        _quietly(lambda: self._request(system, operation, kwargs))
+        quietly(self._request, system, operation, kwargs)
 
     def _request(self, system: str, operation: str, kwargs: dict[str, Any]) -> None:
         self.span.set_attribute("gen_ai.system", system)
@@ -76,11 +68,10 @@ class CallSpan:
         if kwargs.get("system"):
             self.span.set_attribute("gen_ai.request.has_system", True)
 
-    def active(self):
+    def enter(self) -> Callable[[], None]:
         """Make the span current, so that spans of the HTTP client nest in it."""
-        return trace.use_span(
-            self.span, end_on_exit=False, record_exception=False, set_status_on_exception=False
-        )
+        token = context.attach(trace.set_span_in_context(self.span))
+        return lambda: context.detach(token)
 
     def finish(
         self, read: Callable[[], Reply] | None = None, error: BaseException | None = None
@@ -90,10 +81,10 @@ class CallSpan:
             return
         self._ended = True
         if read is not None:
-            _quietly(lambda: self._reply(read()))
+            quietly(lambda: self._reply(read()))
         # A generator that is closed early, as web servers do with streams, is no error
         if error is not None and not isinstance(error, GeneratorExit):
-            self._failed(type(error).__name__, str(error))
+            quietly(lambda: self._failed(type(error).__name__, str(error)))
         self.span.end()
 
     def _reply(self, reply: Reply) -> None:
@@ -136,9 +127,8 @@ class RecordedStream(wrapt.ObjectProxy):
         self._self_call = call
         self._self_reader = reader
 
-    def _self_seen(self, event: Any) -> Any:
-        _quietly(lambda: self._self_reader.add(event))
-        return event
+    def _self_seen(self, event: Any) -> None:
+        quietly(self._self_reader.add, event)
 
     def _self_done(self, error: BaseException | None = None) -> None:
         self._self_call.finish(lambda: self._self_reader.reply, error)
@@ -148,33 +138,37 @@ class RecordedStream(wrapt.ObjectProxy):
 
     def __next__(self):
         try:
-            return self._self_seen(next(self.__wrapped__))
+            event = next(self.__wrapped__)
         except StopIteration:
-            self._self_done()
+            quietly(self._self_done)
             raise
         except BaseException as error:
-            self._self_done(error)
+            quietly(self._self_done, error)
             raise
+        quietly(self._self_seen, event)
+        return event
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
         try:
-            return self._self_seen(await self.__wrapped__.__anext__())
+            event = await self.__wrapped__.__anext__()
         except StopAsyncIteration:
-            self._self_done()
+            quietly(self._self_done)
             raise
         except BaseException as error:  # also when the task is cancelled
-            self._self_done(error)
+            quietly(self._self_done, error)
             raise
+        quietly(self._self_seen, event)
+        return event
 
     def __enter__(self):
         self.__wrapped__.__enter__()
         return self
 
     def __exit__(self, kind, error, traceback):
-        self._self_done(error)
+        quietly(self._self_done, error)
         return self.__wrapped__.__exit__(kind, error, traceback)
 
     async def __aenter__(self):
@@ -182,16 +176,16 @@ class RecordedStream(wrapt.ObjectProxy):
         return self
 
     async def __aexit__(self, kind, error, traceback):
-        self._self_done(error)
+        quietly(self._self_done, error)
         return await self.__wrapped__.__aexit__(kind, error, traceback)
 
     def close(self):
         # Returns a coroutine for an async stream, which the program awaits
-        self._self_done()
+        quietly(self._self_done)
         return self.__wrapped__.close()
 
     def __del__(self):
-        _quietly(self._self_done)
+        quietly(self._self_done)
 
 
 class RecordedManager(wrapt.ObjectProxy):
@@ -211,45 +205,49 @@ class RecordedManager(wrapt.ObjectProxy):
         self._self_stream: Any = None
 
     def __enter__(self):
-        self._self_call = self._self_start()
+        self._self_call = quietly(self._self_start)
         try:
             self._self_stream = self.__wrapped__.__enter__()
         except BaseException as error:
-            self._self_call.fail(error)
+            quietly(self._self_leave, error)
             raise
         return self._self_stream
 
     def __exit__(self, kind, error, traceback):
-        self._self_leave(error)
+        quietly(self._self_leave, error)
         return self.__wrapped__.__exit__(kind, error, traceback)
 
     async def __aenter__(self):
-        self._self_call = self._self_start()
+        self._self_call = quietly(self._self_start)
         try:
             self._self_stream = await self.__wrapped__.__aenter__()
         except BaseException as error:
-            self._self_call.fail(error)
+            quietly(self._self_leave, error)
             raise
         return self._self_stream
 
     async def __aexit__(self, kind, error, traceback):
-        self._self_leave(error)
+        quietly(self._self_leave, error)
         return await self.__wrapped__.__aexit__(kind, error, traceback)
 
     def _self_leave(self, error: BaseException | None) -> None:
         if self._self_call is not None:
-            self._self_call.finish(lambda: self._self_read(self._self_stream), error)
+            stream = self._self_stream  # None if it never opened
+            read = None if stream is None else lambda: self._self_read(stream)
+            self._self_call.finish(read, error)
+
+
+def _unread(response: Any) -> bool:
+    """Whether the body is the program's to read, as `with_streaming_response` leaves it."""
+    http = getattr(response, "http_response", None)
+    return http is not None and (
+        not http.is_closed or inspect.iscoroutinefunction(response.parse)
+    )
 
 
 def _body(response: Any) -> Any:
     """The reply itself. `with_raw_response` returns the HTTP response around it."""
-    http = getattr(response, "http_response", None)
-    if http is None:
-        return response
-    if not http.is_closed or inspect.iscoroutinefunction(response.parse):
-        # `with_streaming_response`: the body is the program's to read
-        raise ValueError("the program reads this reply itself")
-    return response.parse()
+    return response.parse() if hasattr(response, "http_response") else response
 
 
 def recorded_call(
@@ -257,37 +255,47 @@ def recorded_call(
 ) -> Callable[..., Any]:
     """A wrapper for a method that calls the model, async or not."""
 
-    def finish(call: CallSpan, response: Any, streamed: bool) -> Any:
+    def start(kwargs: dict[str, Any]) -> tuple[CallSpan, Callable[[], None] | None]:
+        streamed = kwargs.get("stream") is True
+        call = CallSpan(system, "chat.stream" if streamed else "chat", kwargs)
+        return call, quietly(call.enter)
+
+    def finish(call: CallSpan, response: Any, kwargs: dict[str, Any]) -> Any:
+        streamed = kwargs.get("stream") is True
         if streamed and not hasattr(response, "http_response"):
             return RecordedStream(response, call, reader())
-        call.finish(None if streamed else lambda: read(_body(response)))
+        call.finish(None if streamed or _unread(response) else lambda: read(_body(response)))
         return response
 
-    def start(kwargs: dict[str, Any]) -> tuple[CallSpan, bool]:
-        streamed = kwargs.get("stream") is True
-        return CallSpan(system, "chat.stream" if streamed else "chat", kwargs), streamed
-
     async def wait(wrapped: Any, args: tuple, kwargs: dict[str, Any]) -> Any:
-        call, streamed = start(kwargs)
+        call, leave = quietly(start, kwargs) or (None, None)
         try:
-            with call.active():
-                response = await wrapped(*args, **kwargs)
+            response = await wrapped(*args, **kwargs)
         except BaseException as error:
-            call.fail(error)
+            if call:
+                quietly(call.fail, error)
             raise
-        return finish(call, response, streamed)
+        finally:
+            if leave:
+                quietly(leave)
+        recorded = quietly(finish, call, response, kwargs) if call else None
+        return response if recorded is None else recorded
 
     def wrapper(wrapped: Any, _instance: Any, args: tuple, kwargs: dict[str, Any]) -> Any:
         if inspect.iscoroutinefunction(inspect.unwrap(wrapped)):
             return wait(wrapped, args, kwargs)
-        call, streamed = start(kwargs)
+        call, leave = quietly(start, kwargs) or (None, None)
         try:
-            with call.active():
-                response = wrapped(*args, **kwargs)
+            response = wrapped(*args, **kwargs)
         except BaseException as error:
-            call.fail(error)
+            if call:
+                quietly(call.fail, error)
             raise
-        return finish(call, response, streamed)
+        finally:
+            if leave:
+                quietly(leave)
+        recorded = quietly(finish, call, response, kwargs) if call else None
+        return response if recorded is None else recorded
 
     return wrapper
 
@@ -299,7 +307,9 @@ def recorded_manager(system: str, read: Callable[[Any], Reply]) -> Callable[...,
         def start() -> CallSpan:
             return CallSpan(system, "chat.stream", kwargs, name="gen_ai.chat.stream")
 
-        return RecordedManager(wrapped(*args, **kwargs), start, read)
+        manager = wrapped(*args, **kwargs)
+        recorded = quietly(RecordedManager, manager, start, read)
+        return manager if recorded is None else recorded
 
     return wrapper
 
