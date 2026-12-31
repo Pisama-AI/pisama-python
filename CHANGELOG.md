@@ -4,6 +4,12 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [Unreleased]
 
+### Changed
+
+- The README counts 2,784 more public runs (BFCL multi-turn, 14 models). There the package
+  flags 18 of 779 passed runs, 15 of them from one model that repeats lookups, and 102 of
+  2,005 failed ones.
+
 ## [0.9.1] - 2026-12-31
 
 ### Changed
