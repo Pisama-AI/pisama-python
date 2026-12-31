@@ -26,10 +26,9 @@ console = Console(stderr=True)
 def watch(command: tuple[str, ...], min_severity: int) -> None:
     """Run a Python program and check its model calls when it ends.
 
-    Records calls that the program makes with the synchronous anthropic and
-    openai clients, and the tools the model asks for in them. Async clients
-    are not recorded, nor are tool calls in a streamed reply. Nothing leaves
-    this machine.
+    Records calls that the program makes with the anthropic and openai
+    clients, async and streamed calls included, and the tools the model asks
+    for in them. Nothing leaves this machine.
 
     Needs pisama[auto] in the environment that runs the program. If nothing
     was recorded, the summary says so.

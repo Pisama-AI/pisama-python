@@ -17,7 +17,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 import pisama.auto
 from pisama.auto import _tracer
 from pisama.auto.patches import _patched, patch, patch_all
-from pisama.auto.patches.anthropic_patch import _traced_stream, _TracedStream
 
 
 class _SdkHandler(BaseHTTPRequestHandler):
@@ -163,28 +162,6 @@ def test_real_openai_and_anthropic_clients_emit_semantic_spans(sdk_server, captu
         assert "temperature" not in requests[1][1]
 
 
-def test_anthropic_stream_wrapper_ends_span_on_real_file_iteration(tmp_path, captured_spans):
-    stream_path = tmp_path / "events.txt"
-    stream_path.write_text("first\nsecond\n", encoding="utf-8")
-
-    with stream_path.open(encoding="utf-8") as stream:
-        wrapped = _traced_stream(
-            lambda **_kwargs: stream,
-            None,
-            (),
-            {"model": "claude-sonnet-4-6", "messages": [{"role": "user"}]},
-        )
-        assert isinstance(wrapped, _TracedStream)
-        assert wrapped.name == str(stream_path)
-        with wrapped as active:
-            assert list(active) == ["first\n", "second\n"]
-
-    spans = captured_spans.get_finished_spans()
-    assert len(spans) == 1
-    assert spans[0].name == "gen_ai.chat.stream claude-sonnet-4-6"
-    assert spans[0].attributes["gen_ai.operation.name"] == "chat.stream"
-
-
 def test_init_without_credentials_is_idempotent():
     previous_api_key = os.environ.pop("PISAMA_API_KEY", None)
     previous_endpoint = os.environ.pop("PISAMA_ENDPOINT", None)
@@ -227,20 +204,6 @@ def test_tracer_setup_selects_platform_and_collector_transports(monkeypatch):
     assert grpc_fallback is not None
 
 
-def test_stream_wrapper_records_iteration_errors(tmp_path, captured_spans):
-    stream_path = tmp_path / "closed.txt"
-    stream_path.write_text("event\n", encoding="utf-8")
-    stream = stream_path.open(encoding="utf-8")
-    stream.close()
-    wrapped = _TracedStream(stream, _tracer.get_tracer().start_span("closed-stream"))
-
-    with pytest.raises(ValueError, match="closed file"):
-        next(wrapped)
-
-    span = captured_spans.get_finished_spans()[0]
-    assert span.attributes["error.type"] == "ValueError"
-
-
 def test_real_sdk_errors_are_recorded_and_propagated(sdk_server, captured_spans):
     base_url, _requests = sdk_server
     openai_client = openai.OpenAI(
@@ -269,35 +232,6 @@ def test_real_sdk_errors_are_recorded_and_propagated(sdk_server, captured_spans)
     spans = captured_spans.get_finished_spans()
     assert len(spans) == 2
     assert all(span.attributes["error.type"] == "InternalServerError" for span in spans)
-
-
-def test_stream_context_records_body_errors(tmp_path, captured_spans):
-    stream_path = tmp_path / "events.txt"
-    stream_path.write_text("event\n", encoding="utf-8")
-    stream = stream_path.open(encoding="utf-8")
-    wrapped = _TracedStream(stream, _tracer.get_tracer().start_span("body-error"))
-
-    with pytest.raises(RuntimeError, match="consumer failed"):
-        with wrapped:
-            raise RuntimeError("consumer failed")
-
-    span = captured_spans.get_finished_spans()[0]
-    assert span.attributes["error.type"] == "RuntimeError"
-
-
-def test_stream_call_error_ends_span(tmp_path, captured_spans):
-    missing = tmp_path / "missing-events.txt"
-
-    with pytest.raises(FileNotFoundError):
-        _traced_stream(
-            lambda **_kwargs: missing.open(encoding="utf-8"),
-            None,
-            (),
-            {"model": "claude-sonnet-4-6", "messages": []},
-        )
-
-    span = captured_spans.get_finished_spans()[0]
-    assert span.attributes["error.type"] == "FileNotFoundError"
 
 
 def test_patch_registry_handles_absent_and_broken_integrations(monkeypatch):

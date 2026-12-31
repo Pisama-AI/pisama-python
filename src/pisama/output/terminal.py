@@ -294,7 +294,7 @@ class WatchDisplay:
             header_style = "yellow bold"
             header_text = (
                 "Nothing was recorded, so this run was not checked.\n"
-                "Pisama Watch records the synchronous anthropic and openai Python clients, "
+                "Pisama Watch records the anthropic and openai Python clients, "
                 "and needs pisama[auto] in the environment that runs the program. "
                 "For anything else, save a trace and run pisama analyze."
             )
