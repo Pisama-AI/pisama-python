@@ -56,8 +56,10 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 
 ## [0.8.0] - 2026-12-30
 
-Healthy runs are no longer flagged. On 40 stored real agent runs, 0.7.0 reported
-a finding for every one of them. 0.8.0 reports none.
+Far fewer false findings. 0.7.0 reported a finding for each of 40 recorded agent
+runs. 0.8.0 reports none. The 40 are not all good runs: one failed to start its model,
+and Claude's reading of the other 39 final answers found a mistake in 23. The default
+detectors do not look for wrong answers, so they miss those.
 
 ### Changed
 
