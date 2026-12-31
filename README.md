@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
-Pisama ships heuristic detectors that apply across frameworks including n8n, LangGraph, Dify and OpenClaw, with per-platform gating (for example `coordination` runs only on multi-agent platforms). They run locally with zero LLM cost on the heuristic tier.
+Pisama ships heuristic detectors that apply across frameworks including n8n, LangGraph, Dify and OpenClaw, with a small set on by default and the rest opt-in. They run locally with zero LLM cost on the heuristic tier.
 
 ## Install
 
@@ -283,50 +283,55 @@ certification of autonomous safety if detector evidence is restored later.
 
 ## Detectors
 
-Core detectors, gated per platform (n8n, LangGraph, Dify, OpenClaw and others). A representative selection:
+Seven detectors run by default. They need `pisama-core` 1.13.0 or later:
 
 | Detector | What It Catches |
 |----------|----------------|
-| `loop` | Infinite loops, retry storms, stuck patterns |
-| `coordination` | Deadlocked handoffs, message storms |
-| `hallucination` | Factual errors, fabricated tool results |
-| `injection` | Prompt injection, jailbreak attempts |
-| `corruption` | State corruption, type drift |
-| `specification` | Output vs. requirement mismatch |
-| `communication` | Inter-agent message breakdown |
-| `workflow` | Unreachable nodes, missing error handling |
-| `withholding` | Suppressed findings, hidden errors |
-| `convergence` | Metric plateau, regression, thrashing |
-| `overflow` | Context window exhaustion |
-| `propagation` | Silent error propagation across steps |
-| `citation` | Fabricated citations and source misattribution |
-| `routing` | Inputs misrouted to the wrong specialist agent |
-| `mcp_protocol` | MCP tool-communication failures |
+| `loop` | The same call or message repeated without progress, retries that return nothing |
+| `overflow` | A model call that nearly fills the context window, or was refused as too long |
+| `communication` | A "reply with JSON" or "reply with exactly X" request that was not followed |
+| `mcp_protocol` | Tool calls that failed on sign-in, arguments or protocol and never worked afterwards |
+| `injection` | Common prompt injection and jailbreak phrases in what goes into the agent |
+| `workflow` | Cycles without a way out, in traces that carry a workflow definition |
+| `citation` | Cited claims that share little with the retrieved source |
 
-### Stronger checks as an add-on
+They are rules, not a model, and they miss most failures. They look for the few faults
+above, not for wrong answers. On 972 public recorded runs of coding and customer-service
+agents they flagged none of the 490 that solved their task and one of the 482 that
+failed, so no finding does not mean a good run. `injection` and `citation` found fewer
+than half of the faults in our own test cases, and `injection` does not look inside tool
+results.
+
+### More prompt injections with an add-on
 
 ```bash
-pip install "pisama-detectors[semantic]"
+pip install pisama-detectors
 ```
 
 With [`pisama-detectors`](https://github.com/Pisama-AI/pisama-detectors) 0.4.0 or
-later installed, `pisama` uses its checks for `injection`, `specification`,
-`workflow` and `persona_drift` in place of the built-in ones. There is nothing to
-configure, and `pisama detectors` shows where each check comes from. The live
-agent hooks keep the built-in checks.
+later installed, `injection` finds what the built-in check finds and more, and it also
+reads what tools and searches returned. On 1,313 public jailbreaks it flagged 962, and
+the built-in check alone 614. On 35,216 ordinary requests both flagged the same 10.
+Attacks in a tool's answer that avoid the usual wording are mostly missed.
+
+The add-on also replaces the opt-in `persona_drift` check. There is nothing to
+configure, and `pisama detectors` shows where each check comes from. The live agent
+hooks keep the built-in checks.
 
 The add-on is source-available under the Business Source License 1.1, not MIT.
-`pisama` works the same without it. The `semantic` extra installs PyTorch and
-downloads a text model of about 90 MB on first use, all run on your machine.
+`pisama` works the same without it.
 
 ### Opt-in detectors
 
-Ten detectors only run when you name them:
-`approval_bypass`, `completion`, `context`, `decomposition`, `derailment`,
-`exploration_safety`, `model_selection`, `persona_drift`, `reasoning_consistency`
-and `task_starvation`. They compare
-words or names, and in our tests they flagged runs in which nothing went wrong.
-Treat what they report as something to look at, not as a failure.
+These 25 detectors only run when you name them:
+`approval_bypass`, `completion`, `context`, `convergence`, `coordination`, `corruption`,
+`cost`, `critic_quality`, `decomposition`, `derailment`,
+`entity_confusion`, `escalation_loop`,
+`exploration_safety`, `hallucination`, `memory_staleness`, `model_selection`,
+`parallel_consistency`, `persona_drift`, `propagation`, `reasoning_consistency`,
+`repetition`, `routing`, `specification`, `task_starvation` and `withholding`.
+Most of them flagged runs in which nothing went wrong in our tests. Treat what they
+report as something to look at, not as a failure.
 
 ```python
 from pisama import analyze

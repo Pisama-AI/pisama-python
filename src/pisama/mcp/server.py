@@ -49,7 +49,7 @@ class LocalAnalyzer:
     # -- public API ---------------------------------------------------------
 
     async def analyze_trace(self, trace_data: Any) -> dict[str, Any]:
-        """Run all detectors on a trace.
+        """Run the default detectors on a trace.
 
         Args:
             trace_data: dict, JSON string, or file path.

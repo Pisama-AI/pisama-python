@@ -115,7 +115,7 @@ print(detector_registry().get("injection") is own)
     ("supplier", "expected"),
     [
         (_SUPPLIER, "From check-supplier: injection, persona_drift"),
-        (None, 'pip install "pisama-detectors[semantic]"'),
+        (None, "pip install pisama-detectors"),
     ],
 )
 def test_detectors_command_names_the_supplier_or_the_add_on(

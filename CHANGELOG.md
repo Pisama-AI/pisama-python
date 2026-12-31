@@ -9,14 +9,22 @@ All notable changes to the `pisama` meta-package are documented here. The packag
 ### Added
 
 - With `pisama-detectors` 0.4.0 or later installed, `analyze()`, `pisama check`,
-  `pisama watch` and the MCP server use its `injection`, `specification`,
-  `workflow` and `persona_drift` checks in place of the built-in ones. That
-  package is source-available (BSL 1.1). `pisama` stays MIT, does not require it,
-  and keeps every built-in check.
+  `pisama watch` and the MCP server use its `injection` and `persona_drift` checks.
+  `injection` then finds more attacks and also reads what tools and searches
+  returned. That package is source-available (BSL 1.1). `pisama` stays MIT, does not
+  require it, and keeps every built-in check.
 - `pisama detectors` shows which installed package a check comes from. Without
   the add-on, it and `pisama analyze` in a terminal end with a line on how to
   install it.
 - Any package can supply checks through the entry point group `pisama.detectors`.
+
+## [0.9.1] - 2026-12-31
+
+### Changed
+
+- Requires `pisama-core` 1.13.0, which runs seven detectors by default instead of 22.
+- The README lists the seven detectors that run by default and the 25 that are opt-in
+  from `pisama-core` 1.13.0. To keep one in your runs, name it: `--detectors loop,cost`.
 
 ## [0.9.0] - 2026-12-31
 

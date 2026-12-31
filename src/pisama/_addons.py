@@ -18,10 +18,7 @@ from pisama_core.detection.registry import DetectorRegistry
 from pisama_core.detection.registry import registry as global_registry
 
 GROUP = "pisama.detectors"
-HINT = (
-    "Stronger injection, specification, workflow and persona checks (source-available): "
-    'pip install "pisama-detectors[semantic]"'
-)
+HINT = "To find more prompt injections (source-available add-on): pip install pisama-detectors"
 
 
 @lru_cache(maxsize=1)

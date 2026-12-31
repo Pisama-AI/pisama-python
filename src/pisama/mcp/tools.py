@@ -14,7 +14,7 @@ TOOLS: list[Tool] = [
     Tool(
         name="pisama_analyze",
         description=(
-            "Run all Pisama detectors on a trace and return a full analysis. "
+            "Run the default Pisama detectors on a trace and return a full analysis. "
             "Accepts a trace object, a JSON string, or a path to a .json/.jsonl file."
         ),
         inputSchema={
