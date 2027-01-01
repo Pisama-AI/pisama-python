@@ -374,6 +374,7 @@ pisama check traces/ --detectors loop,derailment
 - [Hosted first diagnosis](#hosted-first-diagnosis)
 - [GitHub](https://github.com/Pisama-AI/pisama-python)
 - [Platform](https://pisama.ai)
+- [Model deprecation registry](https://pisama.ai/models): shutdown dates for selected OpenAI, Claude and Gemini models, each with its official notice
 
 ## License
 
